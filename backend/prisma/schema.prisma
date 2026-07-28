@@ -1,0 +1,398 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  ACCOUNTANT
+  USER
+}
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum JournalType {
+  SALES
+  PURCHASE
+  BANK
+  CASH
+  MISC
+  PAYROLL
+}
+
+enum PayslipStatus {
+  DRAFT
+  POSTED
+  PAID
+}
+
+enum DocumentStatus {
+  DRAFT
+  POSTED
+  PAID
+  CANCELLED
+}
+
+enum PartnerType {
+  CUSTOMER
+  VENDOR
+  BOTH
+}
+
+enum PaymentType {
+  INBOUND
+  OUTBOUND
+}
+
+enum EntryState {
+  DRAFT
+  POSTED
+}
+
+model Company {
+  id                String   @id @default(cuid())
+  name              String
+  legalName         String?
+  ntn               String?
+  strn              String?
+  address           String?
+  city              String?
+  country           String   @default("Pakistan")
+  phone             String?
+  email             String?
+  website           String?
+  bankName          String?
+  bankAccount       String?
+  bankIban          String?
+  invoicePrefix     String   @default("INV/")
+  nextInvoiceNumber Int      @default(1)
+  billPrefix        String   @default("BILL/")
+  nextBillNumber    Int      @default(1)
+  currency          String   @default("PKR")
+  primaryColor      String   @default("#714B67")
+  accentColor       String   @default("#017E84")
+  logoUrl           String?
+  paymentTerms      String?  @default("Payment within 30 days")
+  invoiceFooter     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  users          User[]
+  accounts       Account[]
+  journals       Journal[]
+  partners       Partner[]
+  products       Product[]
+  invoices       Invoice[]
+  bills          Bill[]
+  payments       Payment[]
+  journalEntries JournalEntry[]
+  employees      Employee[]
+  payslips       Payslip[]
+  bankStatements BankStatement[]
+}
+
+model User {
+  id        String   @id @default(cuid())
+  companyId String
+  name      String
+  email     String   @unique
+  password  String
+  role      UserRole @default(USER)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+}
+
+model Account {
+  id             String      @id @default(cuid())
+  companyId      String
+  code           String
+  name           String
+  type           AccountType
+  parentId       String?
+  isReconcilable Boolean     @default(false)
+  active         Boolean     @default(true)
+  createdAt      DateTime    @default(now())
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  parent   Account?  @relation("AccountTree", fields: [parentId], references: [id])
+  children Account[] @relation("AccountTree")
+  entryLines JournalEntryLine[]
+  bankStatements BankStatement[]
+
+  @@unique([companyId, code])
+}
+
+model Journal {
+  id          String      @id @default(cuid())
+  companyId   String
+  code        String
+  name        String
+  type        JournalType
+  active      Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  entries JournalEntry[]
+
+  @@unique([companyId, code])
+}
+
+model JournalEntry {
+  id        String     @id @default(cuid())
+  companyId String
+  journalId String
+  date      DateTime
+  reference String?
+  memo      String?
+  state     EntryState @default(DRAFT)
+  invoiceId String?
+  billId    String?
+  paymentId String?
+  payslipId String?
+  createdAt DateTime   @default(now())
+
+  company Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  journal Journal            @relation(fields: [journalId], references: [id])
+  lines   JournalEntryLine[]
+  invoice Invoice?           @relation(fields: [invoiceId], references: [id])
+  bill    Bill?              @relation(fields: [billId], references: [id])
+  payment Payment?           @relation(fields: [paymentId], references: [id])
+  payslip Payslip?           @relation(fields: [payslipId], references: [id])
+}
+
+model JournalEntryLine {
+  id        String  @id @default(cuid())
+  entryId   String
+  accountId String
+  partnerId String?
+  label     String
+  debit     Float   @default(0)
+  credit    Float   @default(0)
+  reconciledAt DateTime?
+
+  entry   JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account Account      @relation(fields: [accountId], references: [id])
+  partner Partner?     @relation(fields: [partnerId], references: [id])
+  bankStatementLine BankStatementLine?
+}
+
+model Partner {
+  id        String      @id @default(cuid())
+  companyId String
+  name      String
+  type      PartnerType @default(CUSTOMER)
+  email     String?
+  phone     String?
+  ntnCnic   String?
+  address   String?
+  city      String?
+  active    Boolean     @default(true)
+  createdAt DateTime    @default(now())
+
+  company    Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoices   Invoice[]
+  bills      Bill[]
+  payments   Payment[]
+  entryLines JournalEntryLine[]
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  companyId   String
+  name        String
+  sku         String?
+  description String?
+  salePrice   Float    @default(0)
+  purchasePrice Float  @default(0)
+  taxRate     Float    @default(0)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoiceLines InvoiceLine[]
+  billLines    BillLine[]
+}
+
+model Invoice {
+  id            String         @id @default(cuid())
+  companyId     String
+  partnerId     String
+  number        String
+  invoiceDate   DateTime
+  dueDate       DateTime?
+  status        DocumentStatus @default(DRAFT)
+  subtotal      Float          @default(0)
+  taxAmount     Float          @default(0)
+  total         Float          @default(0)
+  amountPaid    Float          @default(0)
+  notes         String?
+  terms         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  partner Partner        @relation(fields: [partnerId], references: [id])
+  lines   InvoiceLine[]
+  entries JournalEntry[]
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  productId   String?
+  description String
+  quantity    Float   @default(1)
+  unitPrice   Float   @default(0)
+  taxRate     Float   @default(0)
+  taxAmount   Float   @default(0)
+  lineTotal   Float   @default(0)
+
+  invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id])
+}
+
+model Bill {
+  id          String         @id @default(cuid())
+  companyId   String
+  partnerId   String
+  number      String
+  billDate    DateTime
+  dueDate     DateTime?
+  status      DocumentStatus @default(DRAFT)
+  subtotal    Float          @default(0)
+  taxAmount   Float          @default(0)
+  total       Float          @default(0)
+  amountPaid  Float          @default(0)
+  notes       String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  partner Partner        @relation(fields: [partnerId], references: [id])
+  lines   BillLine[]
+  entries JournalEntry[]
+}
+
+model BillLine {
+  id          String  @id @default(cuid())
+  billId      String
+  productId   String?
+  description String
+  quantity    Float   @default(1)
+  unitPrice   Float   @default(0)
+  taxRate     Float   @default(0)
+  taxAmount   Float   @default(0)
+  lineTotal   Float   @default(0)
+
+  bill    Bill     @relation(fields: [billId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id])
+}
+
+model Payment {
+  id        String         @id @default(cuid())
+  companyId String
+  partnerId String
+  type      PaymentType
+  amount    Float
+  date      DateTime
+  method    String         @default("bank")
+  reference String?
+  memo      String?
+  status    DocumentStatus @default(POSTED)
+  invoiceId String?
+  billId    String?
+  createdAt DateTime       @default(now())
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  partner Partner        @relation(fields: [partnerId], references: [id])
+  entries JournalEntry[]
+}
+
+model Employee {
+  id          String   @id @default(cuid())
+  companyId   String
+  employeeCode String
+  name        String
+  email       String?
+  phone       String?
+  cnic        String?
+  department  String?
+  jobTitle    String?
+  baseSalary  Float    @default(0)
+  bankAccount String?
+  joinDate    DateTime?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  payslips Payslip[]
+
+  @@unique([companyId, employeeCode])
+}
+
+model Payslip {
+  id          String         @id @default(cuid())
+  companyId   String
+  employeeId  String
+  periodLabel String
+  periodStart DateTime
+  periodEnd   DateTime
+  baseSalary  Float          @default(0)
+  allowances  Float          @default(0)
+  deductions  Float          @default(0)
+  netPay      Float          @default(0)
+  status      PayslipStatus  @default(DRAFT)
+  notes       String?
+  paidDate    DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employee Employee       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  entries  JournalEntry[]
+
+  @@unique([companyId, employeeId, periodLabel])
+}
+
+model BankStatement {
+  id             String   @id @default(cuid())
+  companyId      String
+  accountId      String
+  title          String
+  statementDate  DateTime
+  openingBalance Float    @default(0)
+  closingBalance Float    @default(0)
+  createdAt      DateTime @default(now())
+
+  company Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  account Account             @relation(fields: [accountId], references: [id])
+  lines   BankStatementLine[]
+}
+
+model BankStatementLine {
+  id              String   @id @default(cuid())
+  statementId     String
+  lineDate        DateTime
+  description     String
+  amount          Float
+  journalLineId   String?  @unique
+  reconciledAt    DateTime?
+  createdAt       DateTime @default(now())
+
+  statement   BankStatement    @relation(fields: [statementId], references: [id], onDelete: Cascade)
+  journalLine JournalEntryLine? @relation(fields: [journalLineId], references: [id])
+}
