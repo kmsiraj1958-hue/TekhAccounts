@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatMoney, formatDate } from '../api/client';
+import AttachCaptureButton from '../components/AttachCaptureButton';
 
 interface Invoice {
   id: string;
@@ -24,6 +25,7 @@ export default function InvoicesPage() {
         <h1 className="page-title">Customer Invoices</h1>
         <Link to="/invoices/new" className="btn btn-primary">+ New Invoice</Link>
       </div>
+      <p className="hint">Open an invoice to upload, scan, or capture a live photo of supporting documents.</p>
 
       <div className="table-wrap">
         <table className="data-table">
@@ -45,7 +47,11 @@ export default function InvoicesPage() {
                 <td>{formatDate(inv.invoiceDate)}</td>
                 <td><span className={`badge badge-${inv.status}`}>{inv.status}</span></td>
                 <td>{formatMoney(inv.total)}</td>
-                <td><Link to={`/invoices/${inv.id}`} className="btn btn-sm">Open</Link></td>
+                <td>
+                  <Link to={`/invoices/${inv.id}`} className="btn btn-sm">Open</Link>
+                  {' '}
+                  <AttachCaptureButton entityType="invoice" entityId={inv.id} label="Attach" />
+                </td>
               </tr>
             ))}
           </tbody>

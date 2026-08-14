@@ -10,7 +10,12 @@
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "db:generate": "prisma generate"
+    "db:generate": "prisma generate",
+    "test:unit": "tsx prisma/testInventoryUnit.ts",
+    "test:commercial": "tsx prisma/testCommercialReadiness.ts",
+    "test:cogs": "tsx prisma/cogsCrossReport.ts",
+    "test:blockers": "tsx prisma/testBlockers.ts",
+    "test:v1": "tsx prisma/testCommercialV1.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.5.0",

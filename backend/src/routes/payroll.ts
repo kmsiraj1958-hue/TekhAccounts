@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 import { createPayslip, payPayslip, postPayslip } from '../services/payroll.js';
 import { ensureExtendedAccounts } from '../services/accounting.js';
 import { round2 } from '../services/totals.js';
 
 const router = Router();
 router.use(requireAuth);
+const WRITE = requireRole('ADMIN', 'ACCOUNTANT');
 
 router.get('/employees', async (req, res) => {
   const companyId = req.user!.companyId;
@@ -18,7 +19,7 @@ router.get('/employees', async (req, res) => {
   res.json(employees);
 });
 
-router.post('/employees', async (req, res) => {
+router.post('/employees', WRITE, async (req, res) => {
   const companyId = req.user!.companyId;
   const { employeeCode, name, email, phone, cnic, department, jobTitle, baseSalary, bankAccount, joinDate } = req.body;
   if (!employeeCode || !name) {
@@ -53,7 +54,7 @@ router.get('/payslips', async (req, res) => {
   res.json(payslips);
 });
 
-router.post('/payslips', async (req, res) => {
+router.post('/payslips', WRITE, async (req, res) => {
   try {
     const payslip = await createPayslip(req.user!.companyId, req.body);
     res.status(201).json(payslip);
@@ -62,7 +63,7 @@ router.post('/payslips', async (req, res) => {
   }
 });
 
-router.post('/payslips/:id/post', async (req, res) => {
+router.post('/payslips/:id/post', WRITE, async (req, res) => {
   try {
     await postPayslip(req.params.id, req.user!.companyId);
     const payslip = await prisma.payslip.findUnique({
@@ -75,7 +76,7 @@ router.post('/payslips/:id/post', async (req, res) => {
   }
 });
 
-router.post('/payslips/:id/pay', async (req, res) => {
+router.post('/payslips/:id/pay', WRITE, async (req, res) => {
   try {
     await payPayslip(req.params.id, req.user!.companyId, req.body.paidDate);
     const payslip = await prisma.payslip.findUnique({

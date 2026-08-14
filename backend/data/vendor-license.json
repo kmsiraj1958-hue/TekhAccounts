@@ -1,13 +1,14 @@
 {
   "productName": "TekhAccounts",
-  "nextDueDate": "2026-07-18",
+  "nextDueDate": "2026-09-07",
   "graceDays": 4,
   "noticeDaysBefore": 7,
   "billingCycleDays": 30,
-  "amount": 0,
-  "currency": "PKR",
+  "amount": 20,
+  "currency": "USD",
   "contactEmail": "billing@tekhtalent.com",
   "contactPhone": "+92-300-0000000",
-  "lastPaidAt": null,
-  "clientName": ""
+  "lastPaidAt": "2026-08-08T00:00:00.000Z",
+  "clientName": "Tekhtalent Internal",
+  "billingNote": "Paid 8 Aug 2026 - next due 7 Sep 2026"
 }

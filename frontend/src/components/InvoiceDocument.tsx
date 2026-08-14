@@ -7,6 +7,7 @@ interface Line {
   taxRate: number;
   taxAmount: number;
   lineTotal: number;
+  product?: { sku?: string | null; uom?: string | null } | null;
 }
 
 interface Partner {
@@ -96,8 +97,10 @@ export default function InvoiceDocument(props: InvoiceDocumentProps) {
           <thead>
             <tr style={{ background: purple }}>
               <th>#</th>
+              <th>SKU</th>
               <th>Description</th>
               <th className="num">Qty</th>
+              <th className="num">Unit</th>
               <th className="num">Unit Price</th>
               <th className="num">Tax</th>
               <th className="num">Amount</th>
@@ -107,8 +110,10 @@ export default function InvoiceDocument(props: InvoiceDocumentProps) {
             {lines.map((line, i) => (
               <tr key={i}>
                 <td>{i + 1}</td>
+                <td>{line.product?.sku || '—'}</td>
                 <td>{line.description}</td>
                 <td className="num">{line.quantity}</td>
+                <td className="num">{line.product?.uom || 'Unit'}</td>
                 <td className="num">{formatMoney(line.unitPrice)}</td>
                 <td className="num">{line.taxRate}%</td>
                 <td className="num">{formatMoney(line.lineTotal)}</td>
@@ -118,18 +123,14 @@ export default function InvoiceDocument(props: InvoiceDocumentProps) {
         </table>
 
         <div className="invoice-totals">
-          <div className="row"><span>Untaxed Amount</span><span>{formatMoney(props.subtotal)}</span></div>
+          <div className="row"><span>Subtotal</span><span>{formatMoney(props.subtotal)}</span></div>
           <div className="row"><span>Tax</span><span>{formatMoney(props.taxAmount)}</span></div>
           <div className="row total-row" style={{ color: purple }}>
-            <span>Total</span>
+            <span>Grand Total</span>
             <span>{formatMoney(props.total)}</span>
           </div>
-          {(props.amountPaid ?? 0) > 0 && (
-            <>
-              <div className="row"><span>Amount Paid</span><span>{formatMoney(props.amountPaid!)}</span></div>
-              <div className="row"><span>Amount Due</span><span>{formatMoney(props.total - props.amountPaid!)}</span></div>
-            </>
-          )}
+          <div className="row"><span>Amount Paid</span><span>{formatMoney(props.amountPaid ?? 0)}</span></div>
+          <div className="row"><span>Balance Due</span><span>{formatMoney(props.total - (props.amountPaid ?? 0))}</span></div>
         </div>
 
         <div className="invoice-footer">
@@ -139,8 +140,9 @@ export default function InvoiceDocument(props: InvoiceDocumentProps) {
           {(props.terms || company.paymentTerms) && (
             <p>Payment terms: {props.terms || company.paymentTerms}</p>
           )}
-          {props.notes && <p>{props.notes}</p>}
+          {props.notes && <p>Notes: {props.notes}</p>}
           {company.invoiceFooter && <p>{company.invoiceFooter}</p>}
+          <p>This is a computer-generated invoice from TekhAccounts.</p>
         </div>
       </div>
     </div>

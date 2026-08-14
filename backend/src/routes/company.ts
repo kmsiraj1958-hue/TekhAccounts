@@ -11,7 +11,7 @@ router.get('/', async (req, res) => {
   res.json(company);
 });
 
-router.patch('/', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
+router.patch('/', requireRole('ADMIN'), async (req, res) => {
   const body = z.object({
     name: z.string().optional(),
     legalName: z.string().optional(),
@@ -30,7 +30,25 @@ router.patch('/', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
     primaryColor: z.string().optional(),
     accentColor: z.string().optional(),
     logoUrl: z.string().optional(),
+    timezone: z.string().optional(),
+    currency: z.string().optional(),
+    currencySymbol: z.string().optional(),
+    dateFormat: z.enum(['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']).optional(),
+    fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
   }).parse(req.body);
+
+  const current = await prisma.company.findUniqueOrThrow({ where: { id: req.user!.companyId } });
+  if (body.currency && body.currency !== current.currency) {
+    const posted = await prisma.journalEntry.count({
+      where: { companyId: req.user!.companyId, state: 'POSTED' },
+    });
+    if (posted > 0) {
+      return res.status(400).json({
+        error:
+          'Base currency is locked after posted financial history. Historical amounts are not converted. Create a new company to use a different base currency.',
+      });
+    }
+  }
 
   const company = await prisma.company.update({
     where: { id: req.user!.companyId },

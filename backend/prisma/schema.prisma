@@ -1,16 +1,8 @@
-generator client {
-  provider = "prisma-client-js"
-}
-
-datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
-}
-
 enum UserRole {
   ADMIN
   ACCOUNTANT
   USER
+  VIEWER
 }
 
 enum AccountType {
@@ -59,6 +51,107 @@ enum EntryState {
   POSTED
 }
 
+enum PeriodStatus {
+  OPEN
+  CLOSED
+}
+
+enum ProductType {
+  INVENTORY
+  SERVICE
+  NON_INVENTORY
+}
+
+enum StockMoveType {
+  OPENING
+  PURCHASE
+  SALE
+  PURCHASE_RETURN
+  SALE_RETURN
+  ADJUSTMENT
+  LANDED_COST
+  PRODUCTION_IN
+  PRODUCTION_OUT
+}
+
+enum ProductionStatus {
+  DRAFT
+  COMPLETED
+  CANCELLED
+}
+
+enum CreditNoteType {
+  SALES_RETURN
+  PURCHASE_RETURN
+}
+
+enum DepreciationMethod {
+  STRAIGHT_LINE
+  DECLINING_BALANCE
+}
+
+enum FixedAssetStatus {
+  DRAFT
+  ACTIVE
+  FULLY_DEPRECIATED
+  DISPOSED
+  SOLD
+  WRITTEN_OFF
+}
+
+enum DepreciationEntryStatus {
+  DRAFT
+  POSTED
+}
+
+enum PrepaidStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum FinancingContractType {
+  INSTALLMENT_SALE
+  LEASE_RECEIVABLE
+  LEASE_PAYABLE
+  EMPLOYEE_LOAN
+  SALARY_ADVANCE
+  COMPANY_LOAN
+}
+
+enum FinancingFrequency {
+  MONTHLY
+  QUARTERLY
+  HALF_YEARLY
+  ANNUAL
+  CUSTOM
+}
+
+enum FinancingContractStatus {
+  DRAFT
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum ScheduleLineStatus {
+  UPCOMING
+  DUE
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
 model Company {
   id                String   @id @default(cuid())
   name              String
@@ -78,7 +171,27 @@ model Company {
   nextInvoiceNumber Int      @default(1)
   billPrefix        String   @default("BILL/")
   nextBillNumber    Int      @default(1)
+  creditNotePrefix  String   @default("CN/")
+  nextCreditNoteNumber Int   @default(1)
+  productionPrefix  String   @default("PROD/")
+  nextProductionNumber Int   @default(1)
+  assetPrefix       String   @default("FA/")
+  nextAssetNumber   Int      @default(1)
+  financingPrefix   String   @default("FIN/")
+  nextFinancingNumber Int    @default(1)
+  journalPrefix     String   @default("JV/")
+  nextJournalNumber Int      @default(1)
+  paymentPrefix     String   @default("PAY/")
+  nextPaymentNumber Int      @default(1)
+  adjustmentPrefix  String   @default("ADJ/")
+  nextAdjustmentNumber Int   @default(1)
+  /** V1 timezone policy: date-only bounds use this IANA zone. */
+  timezone          String   @default("Asia/Karachi")
   currency          String   @default("PKR")
+  currencySymbol    String   @default("Rs")
+  dateFormat        String   @default("DD/MM/YYYY")
+  /** 1 = January … 7 = July. Demo fiscal year begins July. */
+  fiscalYearStartMonth Int   @default(7)
   primaryColor      String   @default("#714B67")
   accentColor       String   @default("#017E84")
   logoUrl           String?
@@ -99,6 +212,60 @@ model Company {
   employees      Employee[]
   payslips       Payslip[]
   bankStatements BankStatement[]
+  stockMoves     StockMove[]
+  creditNotes    CreditNote[]
+  boms           Bom[]
+  productions    ProductionOrder[]
+  assetCategories AssetCategory[]
+  fixedAssets    FixedAsset[]
+  depreciationEntries DepreciationEntry[]
+  prepaidExpenses PrepaidExpense[]
+  financingContracts FinancingContract[]
+  accountingPeriods  AccountingPeriod[]
+  auditLogs          AccountingAudit[]
+  attachments        Attachment[]
+  inventoryAdjustments InventoryAdjustment[]
+}
+
+model AccountingPeriod {
+  id        String       @id @default(cuid())
+  companyId String
+  periodKey String
+  status    PeriodStatus @default(OPEN)
+  closedBy  String?
+  closedAt  DateTime?
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  company    Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  reopenLogs PeriodReopenLog[]
+
+  @@unique([companyId, periodKey])
+}
+
+model PeriodReopenLog {
+  id         String   @id @default(cuid())
+  periodId   String
+  companyId  String
+  reopenedBy String
+  reason     String
+  reopenedAt DateTime @default(now())
+
+  period AccountingPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+}
+
+model AccountingAudit {
+  id         String   @id @default(cuid())
+  companyId  String
+  action     String
+  entityType String
+  entityId   String
+  userId     String?
+  reason     String?
+  detail     String?
+  createdAt  DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 }
 
 model User {
@@ -131,6 +298,11 @@ model Account {
   children Account[] @relation("AccountTree")
   entryLines JournalEntryLine[]
   bankStatements BankStatement[]
+  catAssetAccounts AssetCategory[] @relation("CatAssetAccount")
+  catAccumDepAccounts AssetCategory[] @relation("CatAccumDepAccount")
+  catDepExpenseAccounts AssetCategory[] @relation("CatDepExpenseAccount")
+  prepaidAssetAccounts PrepaidExpense[] @relation("PrepaidAssetAccount")
+  prepaidExpenseAccounts PrepaidExpense[] @relation("PrepaidExpenseAccount")
 
   @@unique([companyId, code])
 }
@@ -154,6 +326,7 @@ model JournalEntry {
   id        String     @id @default(cuid())
   companyId String
   journalId String
+  number    String?
   date      DateTime
   reference String?
   memo      String?
@@ -162,6 +335,22 @@ model JournalEntry {
   billId    String?
   paymentId String?
   payslipId String?
+  creditNoteId String?
+  productionId String?
+  fixedAssetId String?
+  depreciationEntryId String?
+  prepaidExpenseId String?
+  financingContractId String?
+  financingLineId String?
+  inventoryAdjustmentId String?
+  createdBy String?
+  postedBy  String?
+  postedAt  DateTime?
+  isReversal Boolean   @default(false)
+  reversalOfId String?
+  reversalReason String?
+  reversedBy String?
+  reversedAt DateTime?
   createdAt DateTime   @default(now())
 
   company Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -171,6 +360,14 @@ model JournalEntry {
   bill    Bill?              @relation(fields: [billId], references: [id])
   payment Payment?           @relation(fields: [paymentId], references: [id])
   payslip Payslip?           @relation(fields: [payslipId], references: [id])
+  creditNote CreditNote?     @relation(fields: [creditNoteId], references: [id])
+  production ProductionOrder? @relation(fields: [productionId], references: [id])
+  fixedAsset FixedAsset?     @relation(fields: [fixedAssetId], references: [id])
+  depreciationEntry DepreciationEntry? @relation(fields: [depreciationEntryId], references: [id])
+  prepaidExpense PrepaidExpense? @relation(fields: [prepaidExpenseId], references: [id])
+  financingContract FinancingContract? @relation(fields: [financingContractId], references: [id])
+  financingLine FinancingScheduleLine? @relation(fields: [financingLineId], references: [id])
+  inventoryAdjustment InventoryAdjustment? @relation(fields: [inventoryAdjustmentId], references: [id])
 }
 
 model JournalEntryLine {
@@ -207,23 +404,95 @@ model Partner {
   bills      Bill[]
   payments   Payment[]
   entryLines JournalEntryLine[]
+  creditNotes CreditNote[]
+  fixedAssets FixedAsset[]
+  financingContracts FinancingContract[]
 }
 
 model Product {
-  id          String   @id @default(cuid())
-  companyId   String
-  name        String
-  sku         String?
-  description String?
-  salePrice   Float    @default(0)
-  purchasePrice Float  @default(0)
-  taxRate     Float    @default(0)
-  active      Boolean  @default(true)
-  createdAt   DateTime @default(now())
+  id            String      @id @default(cuid())
+  companyId     String
+  name          String
+  sku           String?
+  description   String?
+  itemType      ProductType @default(SERVICE)
+  uom           String      @default("Unit")
+  salePrice     Float       @default(0)
+  minSalePrice  Float       @default(0)
+  purchasePrice Float       @default(0)
+  avgCost       Float       @default(0)
+  qtyOnHand     Float       @default(0)
+  inventoryValue Float      @default(0)
+  reorderLevel  Float       @default(0)
+  openingQty    Float       @default(0)
+  openingValue  Float       @default(0)
+  taxRate       Float       @default(0)
+  active        Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @default(now()) @updatedAt
 
   company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   invoiceLines InvoiceLine[]
   billLines    BillLine[]
+  stockMoves   StockMove[]
+  creditNoteLines CreditNoteLine[]
+  finishedBoms Bom[]         @relation("BomFinishedProduct")
+  bomComponents BomLine[]    @relation("BomComponent")
+  productions  ProductionOrder[]
+  productionComponents ProductionComponent[]
+  inventoryAdjustments InventoryAdjustment[]
+}
+
+model StockMove {
+  id          String        @id @default(cuid())
+  companyId   String
+  productId   String
+  moveType    StockMoveType
+  quantity    Float
+  unitCost    Float         @default(0)
+  totalValue  Float         @default(0)
+  qtyAfter    Float         @default(0)
+  valueAfter  Float         @default(0)
+  avgCostAfter Float        @default(0)
+  reference   String?
+  partnerId   String?
+  billId      String?
+  invoiceId   String?
+  creditNoteId String?
+  inventoryAdjustmentId String?
+  note        String?
+  createdAt   DateTime      @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+}
+
+/** V1 inventory count / write-on / write-off. Posts to 1400 and 5250 Inventory Adjustments. */
+model InventoryAdjustment {
+  id             String         @id @default(cuid())
+  companyId      String
+  productId      String
+  number         String
+  adjustmentDate DateTime
+  quantity       Float
+  unitCost       Float          @default(0)
+  totalValue     Float          @default(0)
+  reason         String
+  notes          String?
+  status         DocumentStatus @default(DRAFT)
+  createdBy      String?
+  postedAt       DateTime?
+  reversedBy     String?
+  reversedAt     DateTime?
+  reversalReason String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id])
+  entries JournalEntry[]
+
+  @@unique([companyId, number])
 }
 
 model Invoice {
@@ -240,6 +509,11 @@ model Invoice {
   amountPaid    Float          @default(0)
   notes         String?
   terms         String?
+  createdBy     String?
+  postedAt      DateTime?
+  reversedBy    String?
+  reversedAt    DateTime?
+  reversalReason String?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
 
@@ -247,6 +521,8 @@ model Invoice {
   partner Partner        @relation(fields: [partnerId], references: [id])
   lines   InvoiceLine[]
   entries JournalEntry[]
+
+  @@unique([companyId, number])
 }
 
 model InvoiceLine {
@@ -256,6 +532,7 @@ model InvoiceLine {
   description String
   quantity    Float   @default(1)
   unitPrice   Float   @default(0)
+  unitCost    Float   @default(0)
   taxRate     Float   @default(0)
   taxAmount   Float   @default(0)
   lineTotal   Float   @default(0)
@@ -276,7 +553,14 @@ model Bill {
   taxAmount   Float          @default(0)
   total       Float          @default(0)
   amountPaid  Float          @default(0)
+  landedCost  Float          @default(0)
   notes       String?
+  reference   String?
+  createdBy   String?
+  postedAt    DateTime?
+  reversedBy  String?
+  reversedAt  DateTime?
+  reversalReason String?
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
 
@@ -284,6 +568,8 @@ model Bill {
   partner Partner        @relation(fields: [partnerId], references: [id])
   lines   BillLine[]
   entries JournalEntry[]
+
+  @@unique([companyId, number])
 }
 
 model BillLine {
@@ -296,29 +582,155 @@ model BillLine {
   taxRate     Float   @default(0)
   taxAmount   Float   @default(0)
   lineTotal   Float   @default(0)
+  landedShare Float   @default(0)
 
   bill    Bill     @relation(fields: [billId], references: [id], onDelete: Cascade)
   product Product? @relation(fields: [productId], references: [id])
+}
+
+model CreditNote {
+  id          String         @id @default(cuid())
+  companyId   String
+  partnerId   String
+  type        CreditNoteType
+  number      String
+  noteDate    DateTime
+  status      DocumentStatus @default(DRAFT)
+  subtotal    Float          @default(0)
+  taxAmount   Float          @default(0)
+  total       Float          @default(0)
+  restock     Boolean        @default(true)
+  invoiceId   String?
+  billId      String?
+  notes       String?
+  createdBy   String?
+  postedAt    DateTime?
+  reversedBy  String?
+  reversedAt  DateTime?
+  reversalReason String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  company Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  partner Partner           @relation(fields: [partnerId], references: [id])
+  lines   CreditNoteLine[]
+  entries JournalEntry[]
+
+  @@unique([companyId, number])
+}
+
+model CreditNoteLine {
+  id          String  @id @default(cuid())
+  creditNoteId String
+  productId   String?
+  description String
+  quantity    Float   @default(1)
+  unitPrice   Float   @default(0)
+  unitCost    Float   @default(0)
+  taxRate     Float   @default(0)
+  taxAmount   Float   @default(0)
+  lineTotal   Float   @default(0)
+
+  creditNote CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
+  product    Product?   @relation(fields: [productId], references: [id])
+}
+
+/** V1 Bill of Materials — finished product recipe */
+model Bom {
+  id        String   @id @default(cuid())
+  companyId String
+  productId String
+  name      String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  company Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product Product   @relation("BomFinishedProduct", fields: [productId], references: [id], onDelete: Cascade)
+  lines   BomLine[]
+
+  @@unique([companyId, productId])
+}
+
+model BomLine {
+  id          String @id @default(cuid())
+  bomId       String
+  componentId String
+  quantity    Float  @default(1)
+  uom         String @default("Unit")
+
+  bom       Bom     @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  component Product @relation("BomComponent", fields: [componentId], references: [id])
+
+  @@unique([bomId, componentId])
+}
+
+/** V1 Production / assembly order */
+model ProductionOrder {
+  id              String           @id @default(cuid())
+  companyId       String
+  number          String
+  productionDate  DateTime
+  productId       String
+  quantity        Float
+  directCost      Float            @default(0)
+  outsourcingCost Float            @default(0)
+  componentCost   Float            @default(0)
+  totalCost       Float            @default(0)
+  unitCost        Float            @default(0)
+  status          ProductionStatus @default(DRAFT)
+  notes           String?
+  createdBy       String?
+  postedAt        DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  company    Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product    Product                @relation(fields: [productId], references: [id])
+  components ProductionComponent[]
+  entries    JournalEntry[]
+
+  @@unique([companyId, number])
+}
+
+model ProductionComponent {
+  id           String @id @default(cuid())
+  productionId String
+  productId    String
+  quantity     Float
+  unitCost     Float  @default(0)
+  totalCost    Float  @default(0)
+
+  production ProductionOrder @relation(fields: [productionId], references: [id], onDelete: Cascade)
+  product    Product         @relation(fields: [productId], references: [id])
 }
 
 model Payment {
   id        String         @id @default(cuid())
   companyId String
   partnerId String
+  number    String?
   type      PaymentType
   amount    Float
   date      DateTime
   method    String         @default("bank")
   reference String?
   memo      String?
-  status    DocumentStatus @default(POSTED)
+  status    DocumentStatus @default(DRAFT)
   invoiceId String?
   billId    String?
+  createdBy String?
+  postedAt  DateTime?
+  reversedBy String?
+  reversedAt DateTime?
+  reversalReason String?
   createdAt DateTime       @default(now())
 
   company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
   partner Partner        @relation(fields: [partnerId], references: [id])
   entries JournalEntry[]
+
+  @@unique([companyId, number])
 }
 
 model Employee {
@@ -340,6 +752,7 @@ model Employee {
 
   company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   payslips Payslip[]
+  financingContracts FinancingContract[]
 
   @@unique([companyId, employeeCode])
 }
@@ -354,6 +767,8 @@ model Payslip {
   baseSalary  Float          @default(0)
   allowances  Float          @default(0)
   deductions  Float          @default(0)
+  loanDeduction Float        @default(0)
+  employeeLoanId String?
   netPay      Float          @default(0)
   status      PayslipStatus  @default(DRAFT)
   notes       String?
@@ -363,6 +778,7 @@ model Payslip {
 
   company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
   employee Employee       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeLoan FinancingContract? @relation(fields: [employeeLoanId], references: [id])
   entries  JournalEntry[]
 
   @@unique([companyId, employeeId, periodLabel])
@@ -395,4 +811,207 @@ model BankStatementLine {
 
   statement   BankStatement    @relation(fields: [statementId], references: [id], onDelete: Cascade)
   journalLine JournalEntryLine? @relation(fields: [journalLineId], references: [id])
+}
+
+model AssetCategory {
+  id                 String             @id @default(cuid())
+  companyId          String
+  code               String
+  name               String
+  assetAccountId     String
+  accumDepAccountId  String?
+  depExpenseAccountId String?
+  usefulLifeMonths   Int                @default(60)
+  method             DepreciationMethod @default(STRAIGHT_LINE)
+  residualPercent    Float              @default(0)
+  decliningRate      Float              @default(0)
+  depreciable        Boolean            @default(true)
+  active             Boolean            @default(true)
+  createdAt          DateTime           @default(now())
+
+  company          Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assetAccount     Account      @relation("CatAssetAccount", fields: [assetAccountId], references: [id])
+  accumDepAccount  Account?     @relation("CatAccumDepAccount", fields: [accumDepAccountId], references: [id])
+  depExpenseAccount Account?    @relation("CatDepExpenseAccount", fields: [depExpenseAccountId], references: [id])
+  assets           FixedAsset[]
+
+  @@unique([companyId, code])
+}
+
+model FixedAsset {
+  id                    String             @id @default(cuid())
+  companyId             String
+  code                  String
+  name                  String
+  categoryId            String
+  description           String?
+  location              String?
+  department            String?
+  serialNumber          String?
+  acquisitionDate       DateTime
+  depreciationStartDate DateTime
+  partnerId             String?
+  billId                String?
+  billReference         String?
+  purchaseCost          Float              @default(0)
+  additionalCost        Float              @default(0)
+  totalCost             Float              @default(0)
+  residualValue         Float              @default(0)
+  method                DepreciationMethod @default(STRAIGHT_LINE)
+  usefulLifeMonths      Int                @default(60)
+  decliningRate         Float              @default(0)
+  accumDepreciation     Float              @default(0)
+  status                FixedAssetStatus   @default(DRAFT)
+  funding               String             @default("CREDIT") // CREDIT | BANK | CASH | OPENING
+  disposalDate          DateTime?
+  disposalProceeds      Float?
+  disposalGainLoss       Float?
+  disposalNotes         String?
+  createdBy             String?
+  postedBy              String?
+  postedAt              DateTime?
+  disposedBy            String?
+  disposedAt            DateTime?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+
+  company   Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  category  AssetCategory       @relation(fields: [categoryId], references: [id])
+  partner   Partner?            @relation(fields: [partnerId], references: [id])
+  entries   JournalEntry[]
+  depEntries DepreciationEntry[]
+
+  @@unique([companyId, code])
+}
+
+model DepreciationEntry {
+  id           String                   @id @default(cuid())
+  companyId    String
+  assetId      String
+  periodKey    String
+  periodStart  DateTime
+  periodEnd    DateTime
+  amount       Float
+  openingNbv   Float
+  closingNbv   Float
+  accumAfter   Float
+  status       DepreciationEntryStatus  @default(DRAFT)
+  postedBy     String?
+  postedAt     DateTime?
+  createdAt    DateTime                 @default(now())
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  asset   FixedAsset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  entries JournalEntry[]
+
+  @@unique([assetId, periodKey])
+}
+
+model PrepaidExpense {
+  id               String        @id @default(cuid())
+  companyId        String
+  name             String
+  prepaidAccountId String
+  expenseAccountId String
+  totalAmount      Float
+  startDate        DateTime
+  months           Int
+  recognizedAmount Float         @default(0)
+  funding          String        @default("BANK") // BANK | CASH
+  status           PrepaidStatus @default(ACTIVE)
+  notes            String?
+  createdBy        String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  company        Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  prepaidAccount Account        @relation("PrepaidAssetAccount", fields: [prepaidAccountId], references: [id])
+  expenseAccount Account        @relation("PrepaidExpenseAccount", fields: [expenseAccountId], references: [id])
+  entries        JournalEntry[]
+}
+
+/** V1 Installments / Leases / Loans — accounting schedules (not Real Estate ERP) */
+model FinancingContract {
+  id                String                   @id @default(cuid())
+  companyId         String
+  type              FinancingContractType
+  number            String
+  partnerId         String?
+  employeeId        String?
+  description       String?
+  externalRef       String?
+  contractDate      DateTime
+  startDate         DateTime
+  endDate           DateTime?
+  cashPrice         Float                    @default(0)
+  contractAmount    Float                    @default(0)
+  downPayment       Float                    @default(0)
+  principalAmount   Float                    @default(0)
+  markupTotal       Float                    @default(0)
+  financedAmount    Float                    @default(0)
+  interestRate      Float                    @default(0)
+  frequency         FinancingFrequency       @default(MONTHLY)
+  installmentCount  Int                      @default(1)
+  installmentAmount Float                    @default(0)
+  firstDueDate      DateTime?
+  securityDeposit   Float                    @default(0)
+  amountReceived    Float                    @default(0)
+  outstanding       Float                    @default(0)
+  status            FinancingContractStatus  @default(DRAFT)
+  createdBy         String?
+  postedBy          String?
+  postedAt          DateTime?
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  company   Company                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  partner   Partner?                 @relation(fields: [partnerId], references: [id])
+  employee  Employee?                @relation(fields: [employeeId], references: [id])
+  schedule  FinancingScheduleLine[]
+  entries   JournalEntry[]
+  payslips  Payslip[]
+
+  @@unique([companyId, number])
+}
+
+model FinancingScheduleLine {
+  id          String             @id @default(cuid())
+  contractId  String
+  sequence    Int
+  dueDate     DateTime
+  principal   Float              @default(0)
+  interest    Float              @default(0)
+  totalDue    Float              @default(0)
+  amountPaid  Float              @default(0)
+  status      ScheduleLineStatus @default(UPCOMING)
+  paidDate    DateTime?
+
+  contract FinancingContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  entries  JournalEntry[]
+
+  @@unique([contractId, sequence])
+}
+
+enum AttachmentSource {
+  UPLOAD
+  SCAN
+  CAMERA
+}
+
+model Attachment {
+  id             String           @id @default(cuid())
+  companyId      String
+  entityType     String
+  entityId       String
+  originalName   String
+  storedName     String
+  mimeType       String
+  size           Int
+  sourceType     AttachmentSource @default(UPLOAD)
+  uploadedBy     String?
+  uploadedAt     DateTime         @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, entityType, entityId])
 }

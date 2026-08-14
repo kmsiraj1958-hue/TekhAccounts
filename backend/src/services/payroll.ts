@@ -1,9 +1,12 @@
 import { prisma } from '../lib/prisma.js';
 import { round2 } from './totals.js';
 import { ensureExtendedAccounts, getAccountByCode, getJournalByType } from './accounting.js';
+import { applyPayrollLoanDeduction, ensureFinancingAccounts } from './financing.js';
+import { assertPeriodOpen } from './periodLock.js';
+import { parseDateOnly } from './dates.js';
 
-function calcNet(base: number, allowances: number, deductions: number) {
-  return round2(base + allowances - deductions);
+function calcNet(base: number, allowances: number, deductions: number, loanDeduction = 0) {
+  return round2(base + allowances - deductions - loanDeduction);
 }
 
 export async function createPayslip(
@@ -16,6 +19,8 @@ export async function createPayslip(
     baseSalary?: number;
     allowances?: number;
     deductions?: number;
+    loanDeduction?: number;
+    employeeLoanId?: string | null;
     notes?: string;
   }
 ) {
@@ -26,7 +31,8 @@ export async function createPayslip(
   const base = round2(data.baseSalary ?? employee.baseSalary);
   const allowances = round2(data.allowances ?? 0);
   const deductions = round2(data.deductions ?? 0);
-  const netPay = calcNet(base, allowances, deductions);
+  const loanDeduction = round2(data.loanDeduction ?? 0);
+  const netPay = calcNet(base, allowances, deductions, loanDeduction);
   if (netPay < 0) throw new Error('Net pay cannot be negative');
 
   return prisma.payslip.create({
@@ -39,6 +45,8 @@ export async function createPayslip(
       baseSalary: base,
       allowances,
       deductions,
+      loanDeduction,
+      employeeLoanId: data.employeeLoanId ?? null,
       netPay,
       notes: data.notes,
     },
@@ -48,17 +56,20 @@ export async function createPayslip(
 
 export async function postPayslip(payslipId: string, companyId: string) {
   await ensureExtendedAccounts(companyId);
+  await ensureFinancingAccounts(companyId);
   const payslip = await prisma.payslip.findFirst({
     where: { id: payslipId, companyId },
     include: { employee: true },
   });
   if (!payslip) throw new Error('Payslip not found');
   if (payslip.status !== 'DRAFT') throw new Error('Only draft payslips can be posted');
+  await assertPeriodOpen(companyId, payslip.periodEnd);
 
   const gross = round2(payslip.baseSalary + payslip.allowances);
   const salaries = await getAccountByCode(companyId, '5300');
   const payrollPayable = await getAccountByCode(companyId, '2110');
   const deductionsPayable = await getAccountByCode(companyId, '2120');
+  const empLoanAcc = await getAccountByCode(companyId, '1320');
   const payrollJournal = await getJournalByType(companyId, 'PAYROLL');
 
   const lines: Array<{ accountId: string; label: string; debit: number; credit: number }> = [
@@ -84,8 +95,25 @@ export async function postPayslip(payslipId: string, companyId: string) {
       credit: payslip.deductions,
     });
   }
+  if (payslip.loanDeduction > 0) {
+    lines.push({
+      accountId: empLoanAcc.id,
+      label: `Employee loan deduction ${payslip.periodLabel}`,
+      debit: 0,
+      credit: payslip.loanDeduction,
+    });
+  }
 
   await prisma.$transaction(async (tx) => {
+    if (payslip.loanDeduction > 0 && payslip.employeeLoanId) {
+      await applyPayrollLoanDeduction(tx, {
+        companyId,
+        loanId: payslip.employeeLoanId,
+        amount: payslip.loanDeduction,
+        date: payslip.periodEnd,
+        payslipId: payslip.id,
+      });
+    }
     await tx.journalEntry.create({
       data: {
         companyId,
@@ -95,6 +123,7 @@ export async function postPayslip(payslipId: string, companyId: string) {
         memo: `Payroll accrual — ${payslip.employee.name}`,
         state: 'POSTED',
         payslipId: payslip.id,
+        financingContractId: payslip.employeeLoanId,
         lines: { create: lines },
       },
     });
@@ -114,7 +143,8 @@ export async function payPayslip(payslipId: string, companyId: string, paidDate?
   const bank = await getAccountByCode(companyId, '1100');
   const payrollPayable = await getAccountByCode(companyId, '2110');
   const bankJournal = await getJournalByType(companyId, 'BANK');
-  const date = paidDate ? new Date(paidDate) : new Date();
+  const date = paidDate ? parseDateOnly(paidDate) : parseDateOnly(new Date());
+  await assertPeriodOpen(companyId, date);
 
   await prisma.$transaction(async (tx) => {
     await tx.journalEntry.create({

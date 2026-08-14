@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -14,7 +14,7 @@ router.get('/', async (req, res) => {
   res.json(partners);
 });
 
-router.post('/', async (req, res) => {
+router.post('/', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
   const body = z.object({
     name: z.string().min(1),
     type: z.enum(['CUSTOMER', 'VENDOR', 'BOTH']).default('CUSTOMER'),

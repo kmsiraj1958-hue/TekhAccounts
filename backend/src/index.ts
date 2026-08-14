@@ -1,5 +1,13 @@
 import 'dotenv/config';
+import { resolveJwtSecret } from './utils/jwt.js';
 import app from './app.js';
+
+try {
+  resolveJwtSecret();
+} catch (err) {
+  console.error(`[FATAL] ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
 
 const PORT = Number(process.env.PORT) || 5080;
 

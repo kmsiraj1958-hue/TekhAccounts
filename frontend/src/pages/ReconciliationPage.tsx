@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, formatMoney, formatDate } from '../api/client';
+import AttachCaptureButton from '../components/AttachCaptureButton';
 
 type ReconAccount = { id: string; code: string; name: string; balance: number; unreconciledCount: number };
 
@@ -29,6 +30,14 @@ export default function ReconciliationPage() {
   const [selectedStatement, setSelectedStatement] = useState('');
   const [stmtForm, setStmtForm] = useState({ title: '', lineDate: new Date().toISOString().slice(0, 10), description: '', amount: '' });
   const [msg, setMsg] = useState('');
+  const [summary, setSummary] = useState<{
+    bookBalance: number; openingBalance: number | null; statementBalance: number | null;
+    matchedAmount: number; unmatchedAmount: number; matchedCount: number; unmatchedCount: number;
+    statementMatched: number; statementUnmatched: number;
+  } | null>(null);
+  const [csvText, setCsvText] = useState('');
+  const [matchedLines, setMatchedLines] = useState<Array<{ id: string; description: string; amount: number }>>([]);
+  const [statements, setStatements] = useState<Array<{ id: string; title: string; statementDate: string }>>([]);
 
   useEffect(() => {
     api<ReconAccount[]>('/reconciliation/accounts').then(setAccounts).catch(console.error);
@@ -36,11 +45,18 @@ export default function ReconciliationPage() {
 
   useEffect(() => {
     if (!accountId) return;
-    api<{ journalLines: JournalLine[]; statementLines: StatementLine[] }>(`/reconciliation/accounts/${accountId}`)
+    api<{ journalLines: JournalLine[]; statementLines: StatementLine[]; matchedStatementLines?: StatementLine[] }>(`/reconciliation/accounts/${accountId}`)
       .then((data) => {
         setJournalLines(data.journalLines);
         setStatementLines(data.statementLines);
+        setMatchedLines(data.matchedStatementLines || []);
       })
+      .catch(console.error);
+    api<NonNullable<typeof summary>>(`/reconciliation/accounts/${accountId}/summary`)
+      .then(setSummary)
+      .catch(console.error);
+    api<Array<{ id: string; title: string; statementDate: string }>>(`/reconciliation/statements?accountId=${accountId}`)
+      .then(setStatements)
       .catch(console.error);
   }, [accountId, msg]);
 
@@ -101,6 +117,20 @@ export default function ReconciliationPage() {
 
       {accountId && (
         <>
+          {statements.length > 0 && (
+            <div className="card" style={{ marginTop: '1rem' }}>
+              <h3>Attach bank statement document</h3>
+              <p className="hint">Upload, scan, or photograph the paper/PDF statement. Matching is unchanged.</p>
+              <ul className="attach-list">
+                {statements.map((s) => (
+                  <li key={s.id}>
+                    <span>{s.title} · {String(s.statementDate).slice(0, 10)}</span>
+                    <AttachCaptureButton entityType="bankStatement" entityId={s.id} label="Attach / Capture" />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <form className="card form-grid" onSubmit={addStatementLine} style={{ marginTop: '1rem' }}>
             <label>Statement title<input value={stmtForm.title} onChange={(e) => setStmtForm({ ...stmtForm, title: e.target.value })} placeholder="HBL Jan 2026" /></label>
             <label>Date<input type="date" value={stmtForm.lineDate} onChange={(e) => setStmtForm({ ...stmtForm, lineDate: e.target.value })} /></label>
@@ -149,8 +179,58 @@ export default function ReconciliationPage() {
 
           {selectedJ && selectedS && (
             <div className="card" style={{ marginTop: '1rem' }}>
-              <p>Match <strong>{formatMoney(selectedJ.debit - selectedJ.credit)}</strong> with <strong>{formatMoney(selectedS.amount)}</strong></p>
+              <p>Match <strong>{formatMoney(selectedJ.debit - selectedJ.credit)}</strong> with <strong>{formatMoney(selectedS.amount)}</strong>. Matching does not post GL entries.</p>
               <button type="button" className="btn btn-primary" style={{ marginTop: '0.5rem' }} onClick={matchLines}>Reconcile selected lines</button>
+            </div>
+          )}
+
+          {summary && (
+            <div className="card report-summary" style={{ marginTop: '1rem' }}>
+              <div><span>Book balance</span><strong>{formatMoney(summary.bookBalance)}</strong></div>
+              <div><span>Statement opening</span><strong>{summary.openingBalance == null ? '—' : formatMoney(summary.openingBalance)}</strong></div>
+              <div><span>Matched amount</span><strong>{formatMoney(summary.matchedAmount)}</strong></div>
+              <div><span>Unmatched amount</span><strong>{formatMoney(summary.unmatchedAmount)}</strong></div>
+              <div><span>Matched / unmatched (books)</span><strong>{summary.matchedCount} / {summary.unmatchedCount}</strong></div>
+              <div><span>Statement unmatched</span><strong>{summary.statementUnmatched}</strong></div>
+            </div>
+          )}
+
+          <form className="card" style={{ marginTop: '1rem' }} onSubmit={async (e) => {
+            e.preventDefault();
+            if (!accountId || !csvText.trim()) return;
+            await api('/reconciliation/statements/import-csv', {
+              method: 'POST',
+              body: JSON.stringify({ accountId, csv: csvText, title: stmtForm.title }),
+            });
+            setCsvText('');
+            setMsg('CSV statement lines imported.');
+          }}>
+            <h3>Import statement CSV</h3>
+            <p className="hint">Columns: date, description, amount. No bank feed.</p>
+            <textarea rows={4} value={csvText} onChange={(e) => setCsvText(e.target.value)} placeholder="2026-08-01,Deposit,25000" />
+            <button type="submit" className="btn btn-sm" style={{ marginTop: '0.5rem' }}>Import CSV</button>
+          </form>
+
+          {matchedLines.length > 0 && (
+            <div className="card" style={{ marginTop: '1rem' }}>
+              <h3>Matched statement lines</h3>
+              <table className="data-table">
+                <thead><tr><th>Description</th><th>Amount</th><th /></tr></thead>
+                <tbody>
+                  {matchedLines.map((line) => (
+                    <tr key={line.id}>
+                      <td>{line.description}</td>
+                      <td>{formatMoney(line.amount)}</td>
+                      <td>
+                        <button type="button" className="btn btn-sm" onClick={async () => {
+                          await api('/reconciliation/unmatch', { method: 'POST', body: JSON.stringify({ statementLineId: line.id }) });
+                          setMsg('Line unmatched.');
+                        }}>Unmatch</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </>

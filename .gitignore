@@ -17,5 +17,6 @@ Thumbs.db
 uploads/
 tmp/
 temp/
+backend/data/attachments/
 .vscode/
 .idea/

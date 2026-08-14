@@ -1,8 +1,15 @@
 import PDFDocument from 'pdfkit';
 import { prisma } from '../lib/prisma.js';
+import { toDateInputValue, parseDateOnly } from './paymentTerms.js';
 
 const ODOO_PURPLE = '#714B67';
 const ODOO_TEAL = '#017E84';
+
+function formatPdfDate(d: Date): string {
+  const [y, m, day] = toDateInputValue(parseDateOnly(d)).split('-');
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${day} ${months[Number(m) - 1]} ${y}`;
+}
 
 export async function generateInvoicePdf(companyId: string, invoiceId: string): Promise<Buffer> {
   const invoice = await prisma.invoice.findFirst({
@@ -48,10 +55,10 @@ export async function generateInvoicePdf(companyId: string, invoiceId: string): 
     doc.text(`Invoice Number`, 320, 75, { width: 120, align: 'right' });
     doc.font('Helvetica-Bold').text(invoice.number, 440, 75, { width: 110, align: 'right' });
     doc.font('Helvetica').text(`Invoice Date`, 320, 92, { width: 120, align: 'right' });
-    doc.text(invoice.invoiceDate.toLocaleDateString('en-GB'), 440, 92, { width: 110, align: 'right' });
+    doc.text(formatPdfDate(invoice.invoiceDate), 440, 92, { width: 110, align: 'right' });
     if (invoice.dueDate) {
       doc.text(`Due Date`, 320, 109, { width: 120, align: 'right' });
-      doc.text(invoice.dueDate.toLocaleDateString('en-GB'), 440, 109, { width: 110, align: 'right' });
+      doc.text(formatPdfDate(invoice.dueDate), 440, 109, { width: 110, align: 'right' });
     }
     doc.text(`Status`, 320, 126, { width: 120, align: 'right' });
     doc.text(invoice.status, 440, 126, { width: 110, align: 'right' });
@@ -69,65 +76,66 @@ export async function generateInvoicePdf(companyId: string, invoiceId: string): 
 
     // Line items table
     let y = billTop + 100;
-    const cols = [45, 55, 280, 330, 390, 440, 500];
+    const cols = [45, 50, 95, 280, 330, 390, 450];
 
     doc.rect(45, y, 505, 22).fill(primary);
-    doc.fillColor('#fff').fontSize(9).font('Helvetica-Bold');
+    doc.fillColor('#fff').fontSize(8).font('Helvetica-Bold');
     doc.text('#', cols[0], y + 7);
-    doc.text('Description', cols[1], y + 7);
-    doc.text('Qty', cols[2], y + 7);
-    doc.text('Unit Price', cols[3], y + 7);
-    doc.text('Tax', cols[4], y + 7);
-    doc.text('Amount', cols[5], y + 7);
+    doc.text('SKU', cols[1], y + 7);
+    doc.text('Description', cols[2], y + 7);
+    doc.text('Qty', cols[3], y + 7);
+    doc.text('Unit Price', cols[4], y + 7);
+    doc.text('Tax', cols[5], y + 7);
+    doc.text('Amount', cols[6], y + 7);
 
     y += 26;
     doc.fillColor('#333').font('Helvetica');
     invoice.lines.forEach((line, i) => {
-      if (y > 700) { doc.addPage(); y = 50; }
+      if (y > 680) { doc.addPage(); y = 50; }
       if (i % 2 === 0) doc.rect(45, y - 2, 505, 20).fill('#f8f9fa');
-      doc.fillColor('#333').fontSize(9);
+      doc.fillColor('#333').fontSize(8);
       doc.text(String(i + 1), cols[0], y);
-      doc.text(line.description, cols[1], y, { width: 215 });
-      doc.text(String(line.quantity), cols[2], y);
-      doc.text(line.unitPrice.toLocaleString(), cols[3], y);
-      doc.text(`${line.taxRate}%`, cols[4], y);
-      doc.text(line.lineTotal.toLocaleString(), cols[5], y);
+      doc.text(line.product?.sku || '—', cols[1], y, { width: 40 });
+      doc.text(line.description, cols[2], y, { width: 175 });
+      doc.text(String(line.quantity), cols[3], y);
+      doc.text(line.unitPrice.toLocaleString(), cols[4], y);
+      doc.text(`${line.taxRate}%`, cols[5], y);
+      doc.text(line.lineTotal.toLocaleString(), cols[6], y);
       y += 22;
     });
 
-    // Totals box (Odoo right-aligned)
-    y = Math.max(y + 15, 620);
+    // Totals box
+    y = Math.max(y + 15, 600);
     const totalsX = 360;
-    doc.fontSize(10);
-    doc.text('Untaxed Amount:', totalsX, y, { width: 100 });
+    const balanceDue = Math.round((invoice.total - invoice.amountPaid) * 100) / 100;
+    doc.fontSize(10).fillColor('#333').font('Helvetica');
+    doc.text('Subtotal:', totalsX, y, { width: 100 });
     doc.text(`${company.currency} ${invoice.subtotal.toLocaleString()}`, 465, y, { width: 85, align: 'right' });
-    y += 18;
+    y += 16;
     doc.text('Tax:', totalsX, y, { width: 100 });
     doc.text(`${company.currency} ${invoice.taxAmount.toLocaleString()}`, 465, y, { width: 85, align: 'right' });
-    y += 22;
+    y += 20;
     doc.rect(totalsX - 5, y - 4, 195, 26).fill('#f0f0f0');
     doc.fillColor(primary).font('Helvetica-Bold').fontSize(12);
-    doc.text('Total:', totalsX, y + 4, { width: 100 });
+    doc.text('Grand Total:', totalsX, y + 4, { width: 100 });
     doc.text(`${company.currency} ${invoice.total.toLocaleString()}`, 465, y + 4, { width: 85, align: 'right' });
-
-    if (invoice.amountPaid > 0) {
-      y += 30;
-      doc.fillColor('#333').font('Helvetica').fontSize(10);
-      doc.text(`Amount Paid: ${company.currency} ${invoice.amountPaid.toLocaleString()}`, totalsX, y);
-      doc.text(`Amount Due: ${company.currency} ${(invoice.total - invoice.amountPaid).toLocaleString()}`, totalsX, y + 16);
-    }
+    y += 30;
+    doc.fillColor('#333').font('Helvetica').fontSize(10);
+    doc.text(`Amount Paid: ${company.currency} ${invoice.amountPaid.toLocaleString()}`, totalsX, y);
+    doc.font('Helvetica-Bold').text(`Balance Due: ${company.currency} ${balanceDue.toLocaleString()}`, totalsX, y + 16);
 
     // Payment info footer
     y = 720;
-    doc.fillColor('#666').fontSize(8);
+    doc.fillColor('#666').fontSize(8).font('Helvetica');
     if (company.bankName) {
       doc.text(`Bank: ${company.bankName} | Account: ${company.bankAccount || '—'} | IBAN: ${company.bankIban || '—'}`, 45, y);
     }
     if (invoice.terms || company.paymentTerms) {
-      doc.text(`Payment terms: ${invoice.terms || company.paymentTerms}`, 45, y + 14);
+      doc.text(`Payment terms: ${invoice.terms || company.paymentTerms}`, 45, y + 12);
     }
-    if (invoice.notes) doc.text(invoice.notes, 45, y + 28, { width: 500 });
-    if (company.invoiceFooter) doc.text(company.invoiceFooter, 45, y + 42, { width: 500 });
+    if (invoice.notes) doc.text(`Notes: ${invoice.notes}`, 45, y + 24, { width: 500 });
+    if (company.invoiceFooter) doc.text(company.invoiceFooter, 45, y + 36, { width: 500 });
+    doc.text('This is a computer-generated invoice from TekhAccounts.', 45, y + 50);
 
     doc.fillColor(accent).fontSize(8).text('Powered by TekhAccounts — Tekhtalent Softwares', 45, 780, { align: 'center', width: 505 });
 

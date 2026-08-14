@@ -1,292 +1,772 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { api, formatMoney } from '../api/client';
+import {
+  api,
+  downloadCsv,
+  formatDate,
+  formatMoney,
+  formatReportLabel,
+  isDemoCompany,
+} from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import PeriodSelector from '../components/PeriodSelector';
+import { periodQuery } from '../lib/reportPeriod';
 
-type PlReport = {
-  income: number;
-  expense: number;
-  netProfit: number;
-  accounts: { name: string; type: string; balance: number }[];
-};
+const SNAPSHOT_TABS = new Set(['ar', 'ap', 'inv', 'oi', 'ob', 'ivgl', 'ctrl']);
 
-type BsReport = {
-  assets: number;
-  liabilities: number;
-  equity: number;
-  accounts: { name: string; type: string; balance: number }[];
-};
-
-type GlLine = {
-  id: string;
-  debit: number;
-  credit: number;
-  label: string;
-  account: { code: string; name: string };
-  partner: { name: string } | null;
-  entry: { date: string; name: string; journal: { name: string } };
-};
-
-type PeriodKey = 'week' | 'month' | 'year' | 'all';
-
-type ReportMeta = { period?: PeriodKey; periodLabel?: string };
-
-type TbReport = ReportMeta & {
-  rows: { code: string; name: string; type: string; debit: number; credit: number }[];
-  totalDebit: number;
-  totalCredit: number;
-  balanced: boolean;
-};
-
-type GlResponse = ReportMeta & { lines: GlLine[] };
-
-const periodOptions: { id: PeriodKey; label: string }[] = [
-  { id: 'week', label: 'Weekly' },
-  { id: 'month', label: 'Monthly' },
-  { id: 'year', label: 'Annually' },
-  { id: 'all', label: 'All time' },
-];
-
-const tabs = [
-  { id: 'pl', label: 'Profit & Loss' },
-  { id: 'bs', label: 'Balance Sheet' },
-  { id: 'tb', label: 'Trial Balance' },
-  { id: 'gl', label: 'General Ledger' },
+const reportTabs = [
+  { id: 'pl', label: 'Profit & Loss', path: '/reports' },
+  { id: 'bs', label: 'Balance Sheet', path: '/reports/balance-sheet' },
+  { id: 'tb', label: 'Trial Balance', path: '/reports/trial-balance' },
+  { id: 'gl', label: 'General Ledger', path: '/reports/general-ledger' },
+  { id: 'ar', label: 'AR Aging', path: '/reports/ar-aging' },
+  { id: 'ap', label: 'AP Aging', path: '/reports/ap-aging' },
+  { id: 'cust', label: 'Customer Statement', path: '/reports/customer-statement' },
+  { id: 'vend', label: 'Vendor Statement', path: '/reports/vendor-statement' },
+  { id: 'sales', label: 'Sales Report', path: '/reports/sales' },
+  { id: 'exp', label: 'Expense Report', path: '/reports/expenses' },
+  { id: 'cf', label: 'Cash Flow', path: '/reports/cash-flow' },
+  { id: 'bank', label: 'Cash & Bank Book', path: '/reports/bank-summary' },
+  { id: 'day', label: 'Day Book', path: '/reports/day-book' },
+  { id: 'payreg', label: 'Receipts / Payments', path: '/reports/payment-register' },
+  { id: 'inv', label: 'Stock on Hand / Inventory Valuation', path: '/reports/inventory' },
+  { id: 'move', label: 'Inventory Movement / Stock Ledger', path: '/reports/inventory-movement' },
+  { id: 'cogs', label: 'COGS / Gross Profit', path: '/reports/cogs' },
+  { id: 'purch', label: 'Purchase Register', path: '/reports/purchases' },
+  { id: 'oi', label: 'Outstanding Invoices', path: '/reports/outstanding-invoices' },
+  { id: 'ob', label: 'Outstanding Bills', path: '/reports/outstanding-bills' },
+  { id: 'ivgl', label: 'Inventory vs GL', path: '/reports/inventory-vs-gl' },
+  { id: 'ctrl', label: 'Control Status', path: '/reports/control' },
 ] as const;
 
-type TabId = (typeof tabs)[number]['id'];
+type TabId = (typeof reportTabs)[number]['id'];
+
+function tabFromPath(pathname: string): TabId {
+  if (pathname.includes('balance-sheet')) return 'bs';
+  if (pathname.includes('trial-balance')) return 'tb';
+  if (pathname.includes('general-ledger')) return 'gl';
+  if (pathname.includes('ar-aging')) return 'ar';
+  if (pathname.includes('ap-aging')) return 'ap';
+  if (pathname.includes('customer-statement')) return 'cust';
+  if (pathname.includes('vendor-statement')) return 'vend';
+  if (pathname.includes('sales')) return 'sales';
+  if (pathname.includes('expenses')) return 'exp';
+  if (pathname.includes('cash-flow')) return 'cf';
+  if (pathname.includes('bank-summary')) return 'bank';
+  if (pathname.includes('inventory-vs-gl')) return 'ivgl';
+  if (pathname.includes('inventory-movement')) return 'move';
+  if (pathname.includes('inventory')) return 'inv';
+  if (pathname.includes('cogs')) return 'cogs';
+  if (pathname.includes('day-book')) return 'day';
+  if (pathname.includes('payment-register')) return 'payreg';
+  if (pathname.includes('purchases')) return 'purch';
+  if (pathname.includes('outstanding-invoices')) return 'oi';
+  if (pathname.includes('outstanding-bills')) return 'ob';
+  if (pathname.includes('inventory-vs-gl')) return 'ivgl';
+  if (pathname.includes('control')) return 'ctrl';
+  return 'pl';
+}
+
+function agingLabel(key: string) {
+  const map: Record<string, string> = {
+    current: 'Current',
+    d1_30: '1–30',
+    d31_60: '31–60',
+    d61_90: '61–90',
+    d90_plus: '90+',
+    total: 'Total Outstanding',
+  };
+  return map[key] || key;
+}
+
+function ReportShell({
+  title,
+  periodLabel,
+  companyName,
+  demoMode,
+  currency,
+  children,
+  onCsv,
+}: {
+  title: string;
+  periodLabel?: string;
+  companyName: string;
+  demoMode: boolean;
+  currency?: string;
+  children: React.ReactNode;
+  onCsv?: () => void;
+}) {
+  return (
+    <div className="report-doc">
+      <div className="report-doc-actions no-print">
+        <button type="button" className="btn btn-sm" onClick={() => window.print()}>Print</button>
+        {onCsv && (
+          <button type="button" className="btn btn-sm btn-secondary" onClick={onCsv}>CSV</button>
+        )}
+      </div>
+      <header className="report-doc-header">
+        <div>
+          <div className="report-brand">TekhAccounts</div>
+          <div className="report-company">{companyName}</div>
+        </div>
+        <div className="report-meta">
+          <h2>{title}</h2>
+          {periodLabel && <p>{periodLabel}</p>}
+          {currency && <p>Base currency: {currency}</p>}
+          <p>Generated: {new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
+        </div>
+      </header>
+      {children}
+      <footer className="report-doc-footer">
+        Generated by TekhAccounts — Tekhtalent Softwares
+        {demoMode ? ' · Demo data for presentation' : ''}
+      </footer>
+    </div>
+  );
+}
 
 export default function ReportsPage() {
+  const { user } = useAuth();
   const location = useLocation();
-  const initialTab: TabId =
-    location.pathname.includes('balance-sheet') ? 'bs' :
-    location.pathname.includes('trial-balance') ? 'tb' :
-    location.pathname.includes('general-ledger') ? 'gl' : 'pl';
-  const [tab, setTab] = useState<TabId>(initialTab);
-  const [pl, setPl] = useState<PlReport | null>(null);
-  const [bs, setBs] = useState<BsReport | null>(null);
-  const [tb, setTb] = useState<TbReport | null>(null);
-  const [gl, setGl] = useState<GlLine[]>([]);
-  const [period, setPeriod] = useState<PeriodKey>('month');
+  const companyName = user?.company?.name || 'Company';
+  const demoMode = isDemoCompany(user?.company);
+
+  const [tab, setTab] = useState<TabId>(tabFromPath(location.pathname));
+  const [period, setPeriod] = useState('this_fy');
   const [periodLabel, setPeriodLabel] = useState('');
+  const [partners, setPartners] = useState<Array<{ id: string; name: string; type: string }>>([]);
+  const [partnerId, setPartnerId] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
+    setTab(tabFromPath(location.pathname));
+  }, [location.pathname]);
 
   useEffect(() => {
-    const q = period === 'all' ? '' : `?period=${period}`;
-    api<PlReport & ReportMeta>(`/reports/profit-loss${q}`).then((d) => { setPl(d); setPeriodLabel(d.periodLabel || ''); }).catch(console.error);
-    api<BsReport & ReportMeta>(`/reports/balance-sheet${q}`).then(setBs).catch(console.error);
-    api<TbReport>(`/reports/trial-balance${q}`).then(setTb).catch(console.error);
-    api<GlResponse>(`/reports/general-ledger${q}`).then((d) => setGl(d.lines || [])).catch(console.error);
-  }, [period]);
+    api<Array<{ id: string; name: string; type: string }>>('/partners').then(setPartners).catch(console.error);
+  }, []);
 
-  const incomeAccounts = pl?.accounts.filter((a) => a.type === 'INCOME') ?? [];
-  const expenseAccounts = pl?.accounts.filter((a) => a.type === 'EXPENSE') ?? [];
+  const q = useMemo(() => periodQuery(period, dateFrom, dateTo), [period, dateFrom, dateTo]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setError('');
+      setData(null);
+      setLoading(true);
+      try {
+        let path = '';
+        if (tab === 'pl') path = `/reports/profit-loss${q}`;
+        else if (tab === 'bs') path = `/reports/balance-sheet${q}`;
+        else if (tab === 'tb') path = `/reports/trial-balance${q}`;
+        else if (tab === 'gl') path = `/reports/general-ledger${q}`;
+        else if (tab === 'ar') path = '/reports/ar-aging';
+        else if (tab === 'ap') path = '/reports/ap-aging';
+        else if (tab === 'sales') path = `/reports/sales${q}`;
+        else if (tab === 'exp') path = `/reports/expenses${q}`;
+        else if (tab === 'cf') path = `/reports/cash-flow${q}`;
+        else if (tab === 'bank') path = `/reports/bank-summary${q}`;
+        else if (tab === 'inv') path = '/reports/inventory-valuation';
+        else if (tab === 'move') path = `/reports/inventory-movement${q}`;
+        else if (tab === 'cogs') path = `/reports/cogs-gross-profit${q}`;
+        else if (tab === 'day') path = `/reports/day-book${q}`;
+        else if (tab === 'payreg') path = `/reports/payment-register${q}`;
+        else if (tab === 'purch') path = `/reports/purchases${q}`;
+        else if (tab === 'oi') path = '/reports/outstanding-invoices';
+        else if (tab === 'ob') path = '/reports/outstanding-bills';
+        else if (tab === 'ivgl') path = '/reports/inventory-vs-gl';
+        else if (tab === 'ctrl') path = '/reports/control';
+        else if (tab === 'cust' || tab === 'vend') {
+          if (!partnerId) {
+            setLoading(false);
+            return;
+          }
+          const params = new URLSearchParams({ partnerId });
+          if (dateFrom) params.set('from', dateFrom);
+          if (dateTo) params.set('to', dateTo);
+          path = `/reports/${tab === 'cust' ? 'customer' : 'vendor'}-statement?${params.toString()}`;
+        }
+        if (!path) {
+          setLoading(false);
+          return;
+        }
+        const d = await api<Record<string, unknown>>(path);
+        if (cancelled) return;
+        setData(d);
+        if (SNAPSHOT_TABS.has(tab)) {
+          setPeriodLabel(String(d.periodLabel || 'Current Snapshot'));
+        } else if (tab === 'bs') {
+          setPeriodLabel(String(d.periodLabel || formatReportLabel(String(d.asOf || ''), 'asOf')));
+        } else {
+          setPeriodLabel(String(d.periodLabel || formatReportLabel(String(d.periodLabel || ''), 'period')));
+        }
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load report');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [tab, q, partnerId, dateFrom, dateTo]);
+
+  const customers = partners.filter((p) => p.type === 'CUSTOMER' || p.type === 'BOTH');
+  const vendors = partners.filter((p) => p.type === 'VENDOR' || p.type === 'BOTH');
+
+  const shell = (title: string, children: React.ReactNode, onCsv?: () => void) => (
+    <ReportShell
+      title={title}
+      periodLabel={periodLabel}
+      companyName={companyName}
+      demoMode={demoMode}
+      currency={String(data?.currency || (user?.company as { currency?: string } | undefined)?.currency || 'PKR')}
+      onCsv={onCsv}
+    >
+      {children}
+    </ReportShell>
+  );
 
   return (
-    <div>
-      <h1 className="page-title">Financial Reports</h1>
-      {periodLabel && (
-        <p style={{ color: 'var(--text-muted)', marginTop: '0.35rem', fontSize: '0.9rem' }}>Period: {periodLabel}</p>
+    <div className="reports-page">
+      <h1 className="page-title no-print">Financial Reports</h1>
+      {!SNAPSHOT_TABS.has(tab) && (
+        <div className="no-print" style={{ marginTop: '0.75rem' }}>
+          <PeriodSelector
+            value={period}
+            from={dateFrom}
+            to={dateTo}
+            onChange={(p, f, t) => {
+              setPeriod(p);
+              if (f !== undefined) setDateFrom(f);
+              if (t !== undefined) setDateTo(t);
+            }}
+          />
+        </div>
       )}
-      <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
-        {periodOptions.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            className={`btn btn-sm${period === p.id ? '' : ' btn-secondary'}`}
-            style={period === p.id ? { background: 'var(--odoo-purple)', color: '#fff' } : undefined}
-            onClick={() => setPeriod(p.id)}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-      <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
-        {tabs.map((t) => (
+      <div className="no-print report-tab-bar">
+        {reportTabs.map((t) => (
           <button
             key={t.id}
             type="button"
             className={`btn btn-sm${tab === t.id ? '' : ' btn-secondary'}`}
             style={tab === t.id ? { background: 'var(--odoo-teal)', color: '#fff' } : undefined}
-            onClick={() => setTab(t.id)}
+            onClick={() => {
+              setTab(t.id);
+              window.history.replaceState(null, '', t.path);
+              if (t.id === 'cust') {
+                const acme = customers.find((c) => c.name === 'Acme Trading PK');
+                if (acme) setPartnerId(acme.id);
+                else if (customers[0]) setPartnerId(customers[0].id);
+              }
+              if (t.id === 'vend') {
+                const ch = vendors.find((c) => c.name === 'CloudHost PK');
+                if (ch) setPartnerId(ch.id);
+                else if (vendors[0]) setPartnerId(vendors[0].id);
+              }
+            }}
           >
             {t.label}
           </button>
         ))}
       </div>
 
-      {tab === 'pl' && (
-        <div className="cards-grid" style={{ marginTop: '1rem' }}>
-          <div className="card" style={{ gridColumn: '1 / -1' }}>
-            <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.75rem' }}>Profit & Loss Summary</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem' }}>
-              <div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Total Income</div>
-                <strong style={{ fontSize: '1.25rem', color: 'var(--odoo-teal)' }}>{formatMoney(pl?.income ?? 0)}</strong>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Total Expenses</div>
-                <strong style={{ fontSize: '1.25rem' }}>{formatMoney(pl?.expense ?? 0)}</strong>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Net Profit</div>
-                <strong style={{ fontSize: '1.35rem', color: (pl?.netProfit ?? 0) >= 0 ? 'var(--odoo-teal)' : '#dc2626' }}>
-                  {formatMoney(pl?.netProfit ?? 0)}
-                </strong>
-              </div>
-            </div>
-          </div>
-          <div className="card">
-            <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.75rem' }}>Income</h3>
-            {incomeAccounts.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)' }}>No posted income yet.</p>
-            ) : (
-              incomeAccounts.map((a) => (
-                <p key={a.name} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
-                  <span>{a.name}</span>
-                  <strong>{formatMoney(a.balance)}</strong>
-                </p>
-              ))
-            )}
-          </div>
-          <div className="card">
-            <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.75rem' }}>Expenses</h3>
-            {expenseAccounts.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)' }}>No posted expenses yet.</p>
-            ) : (
-              expenseAccounts.map((a) => (
-                <p key={a.name} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
-                  <span>{a.name}</span>
-                  <strong>{formatMoney(a.balance)}</strong>
-                </p>
-              ))
-            )}
-          </div>
+      {(tab === 'cust' || tab === 'vend') && (
+        <div className="no-print card report-filters">
+          <label>
+            {tab === 'cust' ? 'Customer' : 'Vendor'}
+            <select value={partnerId} onChange={(e) => setPartnerId(e.target.value)}>
+              <option value="">Select…</option>
+              {(tab === 'cust' ? customers : vendors).map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            From Date
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          </label>
+          <label>
+            To Date
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+          </label>
         </div>
       )}
 
-      {tab === 'bs' && (
-        <div className="cards-grid" style={{ marginTop: '1rem' }}>
-          <div className="card" style={{ gridColumn: '1 / -1' }}>
-            <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.75rem' }}>Balance Sheet Summary</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem' }}>
-              <div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Assets</div>
-                <strong style={{ fontSize: '1.25rem' }}>{formatMoney(bs?.assets ?? 0)}</strong>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Liabilities</div>
-                <strong style={{ fontSize: '1.25rem' }}>{formatMoney(bs?.liabilities ?? 0)}</strong>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Equity</div>
-                <strong style={{ fontSize: '1.25rem', color: 'var(--odoo-teal)' }}>{formatMoney(bs?.equity ?? 0)}</strong>
-              </div>
-            </div>
+      {error && <p className="no-print" style={{ color: '#dc2626' }}>{error}</p>}
+      {loading && <p className="no-print" style={{ color: 'var(--text-muted)' }}>Loading report…</p>}
+      {!loading && (tab === 'cust' || tab === 'vend') && !partnerId && (
+        <p className="no-print" style={{ color: 'var(--text-muted)' }}>Select a {tab === 'cust' ? 'customer' : 'vendor'} to view the statement.</p>
+      )}
+
+      {tab === 'pl' && data && shell('Profit & Loss', (
+        <>
+          <div className="report-summary">
+            <div><span>Revenue</span><strong>{formatMoney(Number(data.income || 0))}</strong></div>
+            <div><span>COGS</span><strong>{formatMoney(Number(data.cogs || 0))}</strong></div>
+            <div><span>Gross Profit</span><strong>{formatMoney(Number(data.grossProfit || 0))}</strong></div>
+            <div><span>Operating Expenses</span><strong>{formatMoney(Number(data.operatingExpenses || 0))}</strong></div>
+            <div><span>Net Profit</span><strong>{formatMoney(Number(data.netProfit || 0))}</strong></div>
           </div>
-          {(['ASSET', 'LIABILITY', 'EQUITY'] as const).map((type) => {
-            const rows = bs?.accounts.filter((a) => a.type === type) ?? [];
-            return (
-              <div key={type} className="card">
-                <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.75rem', textTransform: 'capitalize' }}>{type.toLowerCase()}s</h3>
-                {rows.length === 0 ? (
-                  <p style={{ color: 'var(--text-muted)' }}>No balances.</p>
-                ) : (
-                  rows.map((a) => (
-                    <p key={a.name} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
-                      <span>{a.name}</span>
-                      <strong>{formatMoney(a.balance)}</strong>
-                    </p>
-                  ))
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+          <table className="report-table">
+            <thead><tr><th>Account</th><th>Type</th><th className="num">Amount</th></tr></thead>
+            <tbody>
+              {((data.accounts as Array<{ name: string; type: string; balance: number }>) || []).map((a) => (
+                <tr key={`${a.type}-${a.name}`}><td>{a.name}</td><td>{a.type}</td><td className="num">{formatMoney(a.balance)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv('profit-loss.csv', ['Account', 'Type', 'Amount'], ((data.accounts as Array<{ name: string; type: string; balance: number }>) || []).map((a) => [a.name, a.type, a.balance])))}
 
-      {tab === 'tb' && (
-        <div className="card" style={{ marginTop: '1rem', overflowX: 'auto' }}>
-          <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.5rem' }}>Trial Balance</h3>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '0.75rem' }}>
-            All account balances — total debits must equal total credits.
-            {tb && (
-              <span style={{ marginLeft: '0.5rem', fontWeight: 600, color: tb.balanced ? 'var(--odoo-teal)' : '#dc2626' }}>
-                {tb.balanced ? '✓ Balanced' : '✗ Out of balance'}
-              </span>
+      {tab === 'bs' && data && shell('Balance Sheet', (
+        <>
+          <div className="report-summary">
+            <div><span>Assets</span><strong>{formatMoney(Number(data.assets || 0))}</strong></div>
+            <div><span>Liabilities</span><strong>{formatMoney(Number(data.liabilities || 0))}</strong></div>
+            <div><span>Equity</span><strong>{formatMoney(Number(data.equity || 0))}</strong></div>
+            <div><span>Balanced</span><strong>{data.balanced ? 'Yes' : 'No'}</strong></div>
+            {data.fixedAssetsAtCost != null && (
+              <div><span>PPE at Cost</span><strong>{formatMoney(Number(data.fixedAssetsAtCost || 0))}</strong></div>
             )}
-          </p>
-          {!tb || tb.rows.length === 0 ? (
-            <p style={{ color: 'var(--text-muted)' }}>No posted balances yet. Post an invoice or payslip first.</p>
-          ) : (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Code</th>
-                  <th>Account</th>
-                  <th>Type</th>
-                  <th style={{ textAlign: 'right' }}>Debit</th>
-                  <th style={{ textAlign: 'right' }}>Credit</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tb.rows.map((row) => (
-                  <tr key={row.code}>
-                    <td>{row.code}</td>
-                    <td>{row.name}</td>
-                    <td>{row.type}</td>
-                    <td style={{ textAlign: 'right' }}>{row.debit ? formatMoney(row.debit) : '—'}</td>
-                    <td style={{ textAlign: 'right' }}>{row.credit ? formatMoney(row.credit) : '—'}</td>
-                  </tr>
-                ))}
-                <tr style={{ fontWeight: 700, background: '#f8f9fa' }}>
-                  <td colSpan={3}>Totals</td>
-                  <td style={{ textAlign: 'right', color: 'var(--odoo-teal)' }}>{formatMoney(tb.totalDebit)}</td>
-                  <td style={{ textAlign: 'right', color: 'var(--odoo-teal)' }}>{formatMoney(tb.totalCredit)}</td>
-                </tr>
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+            {data.netPropertyPlantEquipment != null && (
+              <div><span>Net PPE</span><strong>{formatMoney(Number(data.netPropertyPlantEquipment || 0))}</strong></div>
+            )}
+          </div>
+          <table className="report-table">
+            <thead><tr><th>Account</th><th>Section</th><th className="num">Balance</th></tr></thead>
+            <tbody>
+              {((data.accounts as Array<{ name: string; type: string; section?: string; balance: number }>) || []).map((a) => (
+                <tr key={`${a.type}-${a.name}`}><td>{a.name}</td><td>{a.section || a.type}</td><td className="num">{formatMoney(a.balance)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv('balance-sheet.csv', ['Account', 'Section', 'Balance'], ((data.accounts as Array<{ name: string; type: string; section?: string; balance: number }>) || []).map((a) => [a.name, a.section || a.type, a.balance])))}
 
-      {tab === 'gl' && (
-        <div className="card" style={{ marginTop: '1rem', overflowX: 'auto' }}>
-          <h3 style={{ color: 'var(--odoo-purple)', marginBottom: '0.75rem' }}>General Ledger</h3>
-          {gl.length === 0 ? (
-            <p style={{ color: 'var(--text-muted)' }}>No posted journal lines yet.</p>
-          ) : (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Journal</th>
-                  <th>Account</th>
-                  <th>Partner</th>
-                  <th>Label</th>
-                  <th>Debit</th>
-                  <th>Credit</th>
+      {tab === 'tb' && data && shell('Trial Balance', (
+        <>
+          <div className="report-summary">
+            <div><span>Opening Dr</span><strong>{formatMoney(Number(data.totalOpeningDebit || 0))}</strong></div>
+            <div><span>Opening Cr</span><strong>{formatMoney(Number(data.totalOpeningCredit || 0))}</strong></div>
+            <div><span>Period Dr</span><strong>{formatMoney(Number(data.totalPeriodDebit || 0))}</strong></div>
+            <div><span>Period Cr</span><strong>{formatMoney(Number(data.totalPeriodCredit || 0))}</strong></div>
+            <div><span>Closing Dr</span><strong>{formatMoney(Number(data.totalDebit || 0))}</strong></div>
+            <div><span>Closing Cr</span><strong>{formatMoney(Number(data.totalCredit || 0))}</strong></div>
+            <div><span>Balanced</span><strong>{data.balanced ? 'Yes' : 'No'}</strong></div>
+          </div>
+          <table className="report-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Account</th>
+                <th className="num">Opening Dr</th>
+                <th className="num">Opening Cr</th>
+                <th className="num">Period Dr</th>
+                <th className="num">Period Cr</th>
+                <th className="num">Closing Dr</th>
+                <th className="num">Closing Cr</th>
+              </tr>
+            </thead>
+            <tbody>
+              {((data.rows as Array<{
+                code: string; name: string;
+                openingDebit: number; openingCredit: number;
+                periodDebit: number; periodCredit: number;
+                closingDebit: number; closingCredit: number;
+                debit: number; credit: number;
+              }>) || []).map((r) => (
+                <tr key={r.code}>
+                  <td>{r.code}</td>
+                  <td>{r.name}</td>
+                  <td className="num">{formatMoney(r.openingDebit || 0)}</td>
+                  <td className="num">{formatMoney(r.openingCredit || 0)}</td>
+                  <td className="num">{formatMoney(r.periodDebit || 0)}</td>
+                  <td className="num">{formatMoney(r.periodCredit || 0)}</td>
+                  <td className="num">{formatMoney(r.closingDebit ?? r.debit)}</td>
+                  <td className="num">{formatMoney(r.closingCredit ?? r.credit)}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {gl.map((line) => (
-                  <tr key={line.id}>
-                    <td>{line.entry.date.slice(0, 10)}</td>
-                    <td>{line.entry.journal.name}</td>
-                    <td>{line.account.code} {line.account.name}</td>
-                    <td>{line.partner?.name || '—'}</td>
-                    <td>{line.label || line.entry.name}</td>
-                    <td>{line.debit ? formatMoney(line.debit) : '—'}</td>
-                    <td>{line.credit ? formatMoney(line.credit) : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={2}><strong>Total</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.totalOpeningDebit || 0))}</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.totalOpeningCredit || 0))}</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.totalPeriodDebit || 0))}</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.totalPeriodCredit || 0))}</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.totalDebit || 0))}</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.totalCredit || 0))}</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </>
+      ), () => downloadCsv('trial-balance.csv', ['Code', 'Name', 'Opening Dr', 'Opening Cr', 'Period Dr', 'Period Cr', 'Closing Dr', 'Closing Cr'], ((data.rows as Array<{
+        code: string; name: string;
+        openingDebit: number; openingCredit: number;
+        periodDebit: number; periodCredit: number;
+        closingDebit: number; closingCredit: number;
+        debit: number; credit: number;
+      }>) || []).map((r) => [r.code, r.name, r.openingDebit || 0, r.openingCredit || 0, r.periodDebit || 0, r.periodCredit || 0, r.closingDebit ?? r.debit, r.closingCredit ?? r.credit])))}
+
+      {tab === 'gl' && data && shell('General Ledger', (
+        <table className="report-table">
+          <thead><tr><th>Date</th><th>Account</th><th>Reference</th><th>Description</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Running</th></tr></thead>
+          <tbody>
+            {data.openingBalance != null && Number(data.openingBalance) !== 0 && (
+              <tr><td colSpan={6}><em>Opening balance</em></td><td className="num"><strong>{formatMoney(Number(data.openingBalance))}</strong></td></tr>
+            )}
+            {((data.lines as Array<{
+              id: string; debit: number; credit: number; label: string; runningBalance?: number;
+              account: { code: string; name: string };
+              entry: { date: string; reference?: string };
+            }>) || []).map((l) => (
+              <tr key={l.id}>
+                <td>{formatDate(l.entry.date)}</td>
+                <td>{l.account.code} {l.account.name}</td>
+                <td>{l.entry.reference || '—'}</td>
+                <td>{l.label}</td>
+                <td className="num">{formatMoney(l.debit)}</td>
+                <td className="num">{formatMoney(l.credit)}</td>
+                <td className="num">{l.runningBalance != null ? formatMoney(l.runningBalance) : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ), () => downloadCsv('general-ledger.csv', ['Date', 'Account', 'Reference', 'Description', 'Debit', 'Credit'], ((data.lines as Array<{
+        debit: number; credit: number; label: string;
+        account: { code: string; name: string };
+        entry: { date: string; reference?: string };
+      }>) || []).map((l) => [formatDate(l.entry.date), `${l.account.code} ${l.account.name}`, l.entry.reference || '', l.label, l.debit, l.credit])))}
+
+      {(tab === 'ar' || tab === 'ap') && data && shell(tab === 'ar' ? 'Accounts Receivable Aging' : 'Accounts Payable Aging', (
+        <>
+          <div className="report-summary">
+            {Object.entries((data.totals as Record<string, number>) || {}).map(([k, v]) => (
+              <div key={k}><span>{agingLabel(k)}</span><strong>{formatMoney(v)}</strong></div>
+            ))}
+          </div>
+          <table className="report-table">
+            <thead>
+              <tr>
+                <th>Party</th>
+                <th className="num">Current</th>
+                <th className="num">1–30</th>
+                <th className="num">31–60</th>
+                <th className="num">61–90</th>
+                <th className="num">90+</th>
+                <th className="num">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {((data.rows as Array<{
+                partner: string; current: number; d1_30: number; d31_60: number; d61_90: number; d90_plus: number; total: number;
+              }>) || []).map((r) => (
+                <tr key={r.partner}>
+                  <td>{r.partner}</td>
+                  <td className="num">{formatMoney(r.current)}</td>
+                  <td className="num">{formatMoney(r.d1_30)}</td>
+                  <td className="num">{formatMoney(r.d31_60)}</td>
+                  <td className="num">{formatMoney(r.d61_90)}</td>
+                  <td className="num">{formatMoney(r.d90_plus)}</td>
+                  <td className="num"><strong>{formatMoney(r.total)}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv(`${tab}-aging.csv`, ['Party', 'Current', '1-30', '31-60', '61-90', '90+', 'Total'], ((data.rows as Array<{
+        partner: string; current: number; d1_30: number; d31_60: number; d61_90: number; d90_plus: number; total: number;
+      }>) || []).map((r) => [r.partner, r.current, r.d1_30, r.d31_60, r.d61_90, r.d90_plus, r.total])))}
+
+      {(tab === 'cust' || tab === 'vend') && data && shell(tab === 'cust' ? 'Customer Statement' : 'Vendor Statement', (
+        <>
+          <p><strong>{(data.partner as { name: string }).name}</strong></p>
+          <div className="report-summary">
+            <div><span>Opening Balance</span><strong>{formatMoney(Number(data.openingBalance || 0))}</strong></div>
+            <div><span>Closing Balance</span><strong>{formatMoney(Number(data.closingBalance || 0))}</strong></div>
+          </div>
+          <table className="report-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Document #</th>
+                <th>Transaction Type</th>
+                <th>Description</th>
+                <th className="num">Debit</th>
+                <th className="num">Credit</th>
+                <th className="num">Running Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td colSpan={6}><em>Opening Balance</em></td>
+                <td className="num"><strong>{formatMoney(Number(data.openingBalance || 0))}</strong></td>
+              </tr>
+              {((data.rows as Array<{
+                date: string; documentNumber: string; type: string; description: string; debit: number; credit: number; balance: number;
+              }>) || []).map((r, i) => (
+                <tr key={`${r.documentNumber}-${i}`}>
+                  <td>{formatDate(r.date)}</td>
+                  <td>{r.documentNumber}</td>
+                  <td>{r.type}</td>
+                  <td>{r.description}</td>
+                  <td className="num">{formatMoney(r.debit)}</td>
+                  <td className="num">{formatMoney(r.credit)}</td>
+                  <td className="num">{formatMoney(r.balance)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={6}><strong>Closing Balance</strong></td>
+                <td className="num"><strong>{formatMoney(Number(data.closingBalance || 0))}</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </>
+      ), () => downloadCsv(`${tab}-statement.csv`, ['Date', 'Document #', 'Type', 'Description', 'Debit', 'Credit', 'Balance'], ((data.rows as Array<{
+        date: string; documentNumber: string; type: string; description: string; debit: number; credit: number; balance: number;
+      }>) || []).map((r) => [formatDate(r.date), r.documentNumber, r.type, r.description, r.debit, r.credit, r.balance])))}
+
+      {tab === 'sales' && data && shell('Sales / Revenue Report', (
+        <>
+          <div className="report-summary">
+            <div><span>Revenue</span><strong>{formatMoney(Number(data.revenue || 0))}</strong></div>
+            <div><span>Invoices</span><strong>{String(data.invoiceCount || 0)}</strong></div>
+          </div>
+          <h3>By Customer</h3>
+          <table className="report-table">
+            <thead><tr><th>Customer</th><th className="num">Invoices</th><th className="num">Total</th></tr></thead>
+            <tbody>
+              {((data.byCustomer as Array<{ name: string; count: number; total: number }>) || []).slice(0, 25).map((r) => (
+                <tr key={r.name}><td>{r.name}</td><td className="num">{r.count}</td><td className="num">{formatMoney(r.total)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <h3>By Product / Service</h3>
+          <table className="report-table">
+            <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Total</th></tr></thead>
+            <tbody>
+              {((data.byProduct as Array<{ name: string; qty: number; total: number }>) || []).slice(0, 25).map((r) => (
+                <tr key={r.name}><td>{r.name}</td><td className="num">{r.qty}</td><td className="num">{formatMoney(r.total)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv('sales-by-customer.csv', ['Customer', 'Invoices', 'Total'], ((data.byCustomer as Array<{ name: string; count: number; total: number }>) || []).map((r) => [r.name, r.count, r.total])))}
+
+      {tab === 'exp' && data && shell('Expense Report', (
+        <>
+          <div className="report-summary">
+            <div><span>Total Expenses</span><strong>{formatMoney(Number(data.total || 0))}</strong></div>
+          </div>
+          <table className="report-table">
+            <thead><tr><th>Code</th><th>Account</th><th className="num">Amount</th></tr></thead>
+            <tbody>
+              {((data.byAccount as Array<{ code: string; name: string; total: number }>) || []).map((r) => (
+                <tr key={r.code}><td>{r.code}</td><td>{r.name}</td><td className="num">{formatMoney(r.total)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv('expenses.csv', ['Code', 'Account', 'Amount'], ((data.byAccount as Array<{ code: string; name: string; total: number }>) || []).map((r) => [r.code, r.name, r.total])))}
+
+      {tab === 'cf' && data && shell('Cash Flow', (
+        <div className="report-summary">
+          <div><span>Opening Cash</span><strong>{formatMoney(Number(data.openingCash || 0))}</strong></div>
+          <div><span>Cash In</span><strong>{formatMoney(Number(data.cashIn || 0))}</strong></div>
+          <div><span>Cash Out</span><strong>{formatMoney(Number(data.cashOut || 0))}</strong></div>
+          <div><span>Net Cash Flow</span><strong>{formatMoney(Number(data.netCashFlow || 0))}</strong></div>
+          <div><span>Closing Cash</span><strong>{formatMoney(Number(data.closingCash || 0))}</strong></div>
         </div>
-      )}
+      ), () => downloadCsv('cash-flow.csv', ['Metric', 'Amount'], [
+        ['Opening Cash', data.openingCash],
+        ['Cash In', data.cashIn],
+        ['Cash Out', data.cashOut],
+        ['Net Cash Flow', data.netCashFlow],
+        ['Closing Cash', data.closingCash],
+      ]))}
+
+      {tab === 'bank' && data && shell('Bank & Cash Summary', (
+        <table className="report-table">
+          <thead><tr><th>Code</th><th>Account</th><th className="num">Opening</th><th className="num">Receipts</th><th className="num">Payments</th><th className="num">Closing</th><th className="num">Unreconciled</th></tr></thead>
+          <tbody>
+            {((data.rows as Array<{
+              code: string; name: string; opening: number; receipts: number; payments: number; closing: number; unreconciledLines: number;
+            }>) || []).map((r) => (
+              <tr key={r.code}>
+                <td>{r.code}</td><td>{r.name}</td>
+                <td className="num">{formatMoney(r.opening)}</td>
+                <td className="num">{formatMoney(r.receipts)}</td>
+                <td className="num">{formatMoney(r.payments)}</td>
+                <td className="num">{formatMoney(r.closing)}</td>
+                <td className="num">{r.unreconciledLines}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ), () => downloadCsv('bank-cash.csv', ['Code', 'Account', 'Opening', 'Receipts', 'Payments', 'Closing', 'Unreconciled'], ((data.rows as Array<{
+        code: string; name: string; opening: number; receipts: number; payments: number; closing: number; unreconciledLines: number;
+      }>) || []).map((r) => [r.code, r.name, r.opening, r.receipts, r.payments, r.closing, r.unreconciledLines])))}
+
+      {tab === 'inv' && data && shell('Stock on Hand / Inventory Valuation', (
+        <>
+          <div className="report-summary">
+            <div><span>Total Inventory Value</span><strong>{formatMoney(Number(data.totalValue || 0))}</strong></div>
+          </div>
+          <table className="report-table">
+            <thead><tr><th>SKU</th><th>Product</th><th className="num">Qty</th><th className="num">Avg Cost</th><th className="num">Value</th><th className="num">Sell Price</th></tr></thead>
+            <tbody>
+              {((data.rows as Array<{
+                sku?: string; name: string; qtyOnHand: number; avgCost: number; inventoryValue: number; salePrice: number;
+              }>) || []).map((r) => (
+                <tr key={r.sku || r.name}>
+                  <td>{r.sku || '—'}</td><td>{r.name}</td>
+                  <td className="num">{r.qtyOnHand}</td>
+                  <td className="num">{formatMoney(r.avgCost)}</td>
+                  <td className="num">{formatMoney(r.inventoryValue)}</td>
+                  <td className="num">{formatMoney(r.salePrice)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv('inventory-valuation.csv', ['SKU', 'Product', 'Qty', 'Avg Cost', 'Value', 'Sell Price'], ((data.rows as Array<{
+        sku?: string; name: string; qtyOnHand: number; avgCost: number; inventoryValue: number; salePrice: number;
+      }>) || []).map((r) => [r.sku || '', r.name, r.qtyOnHand, r.avgCost, r.inventoryValue, r.salePrice])))}
+
+      {tab === 'move' && data && shell('Inventory Movement / Stock Ledger', (
+        <table className="report-table">
+          <thead><tr><th>Date</th><th>SKU</th><th>Product</th><th>Type</th><th className="num">Qty</th><th className="num">Unit Cost</th><th className="num">Value</th><th>Ref</th></tr></thead>
+          <tbody>
+            {((data.rows as Array<{
+              date: string; sku?: string; product: string; type: string; quantity: number; unitCost: number; totalValue: number; reference?: string;
+            }>) || []).map((r, i) => (
+              <tr key={`${r.date}-${i}`}>
+                <td>{formatDate(r.date)}</td><td>{r.sku || '—'}</td><td>{r.product}</td><td>{r.type}</td>
+                <td className="num">{r.quantity}</td><td className="num">{formatMoney(r.unitCost)}</td>
+                <td className="num">{formatMoney(r.totalValue)}</td><td>{r.reference || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ), () => downloadCsv('inventory-movement.csv', ['Date', 'SKU', 'Product', 'Type', 'Qty', 'Unit Cost', 'Value', 'Ref'], ((data.rows as Array<{
+        date: string; sku?: string; product: string; type: string; quantity: number; unitCost: number; totalValue: number; reference?: string;
+      }>) || []).map((r) => [formatDate(r.date), r.sku || '', r.product, r.type, r.quantity, r.unitCost, r.totalValue, r.reference || ''])))}
+
+      {tab === 'cogs' && data && shell('COGS / Gross Profit', (
+        <div className="report-summary">
+          <div><span>Sales Revenue</span><strong>{formatMoney(Number(data.salesRevenue || 0))}</strong></div>
+          <div><span>Service Revenue</span><strong>{formatMoney(Number(data.serviceRevenue || 0))}</strong></div>
+          <div><span>Total Revenue</span><strong>{formatMoney(Number(data.revenue || 0))}</strong></div>
+          <div><span>COGS</span><strong>{formatMoney(Number(data.cogs || 0))}</strong></div>
+          <div><span>Gross Profit</span><strong>{formatMoney(Number(data.grossProfit || 0))}</strong></div>
+          <div><span>Gross Margin %</span><strong>{Number(data.grossMarginPct || 0)}%</strong></div>
+        </div>
+      ), () => downloadCsv('cogs-gross-profit.csv', ['Metric', 'Amount'], [
+        ['Sales Revenue', data.salesRevenue],
+        ['Service Revenue', data.serviceRevenue],
+        ['Total Revenue', data.revenue],
+        ['COGS', data.cogs],
+        ['Gross Profit', data.grossProfit],
+        ['Gross Margin %', data.grossMarginPct],
+      ]))}
+
+      {tab === 'day' && data && shell('Day Book / Journal Register', (
+        <table className="report-table">
+          <thead><tr><th>Date</th><th>Reference</th><th>Journal</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
+          <tbody>
+            {((data.rows as Array<{ id: string; date: string; reference?: string; journal: string; memo?: string; debit: number; credit: number }>) || []).map((r) => (
+              <tr key={r.id}><td>{formatDate(r.date)}</td><td>{r.reference || '—'}</td><td>{r.journal}</td><td>{r.memo || '—'}</td><td className="num">{formatMoney(r.debit)}</td><td className="num">{formatMoney(r.credit)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      ), () => downloadCsv('day-book.csv', ['Date', 'Reference', 'Journal', 'Memo', 'Debit', 'Credit'], ((data.rows as Array<{ date: string; reference?: string; journal: string; memo?: string; debit: number; credit: number }>) || []).map((r) => [formatDate(r.date), r.reference || '', r.journal, r.memo || '', r.debit, r.credit])))}
+
+      {tab === 'payreg' && data && shell('Receipt / Payment Register', (
+        <table className="report-table">
+          <thead><tr><th>Date</th><th>Number</th><th>Type</th><th>Partner</th><th className="num">Amount</th></tr></thead>
+          <tbody>
+            {((data.rows as Array<{ id: string; date: string; number?: string; type: string; partner: string; amount: number }>) || []).map((r) => (
+              <tr key={r.id}><td>{formatDate(r.date)}</td><td>{r.number || '—'}</td><td>{r.type}</td><td>{r.partner}</td><td className="num">{formatMoney(r.amount)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+
+      {tab === 'purch' && data && shell('Purchase Register', (
+        <>
+          <div className="report-summary">
+            <div><span>Total</span><strong>{formatMoney(Number(data.total || 0))}</strong></div>
+            <div><span>Bills</span><strong>{String(data.billCount || 0)}</strong></div>
+          </div>
+          <h3 className="report-subhead">By vendor</h3>
+          <table className="report-table">
+            <thead><tr><th>Vendor</th><th className="num">Bills</th><th className="num">Total</th></tr></thead>
+            <tbody>
+              {((data.byVendor as Array<{ name: string; count: number; total: number }>) || []).map((r) => (
+                <tr key={r.name}><td>{r.name}</td><td className="num">{r.count}</td><td className="num">{formatMoney(r.total)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <h3 className="report-subhead">By product / item</h3>
+          <table className="report-table">
+            <thead><tr><th>Product / item</th><th className="num">Qty</th><th className="num">Total</th></tr></thead>
+            <tbody>
+              {((data.byProduct as Array<{ name: string; qty: number; total: number }>) || []).map((r) => (
+                <tr key={r.name}><td>{r.name}</td><td className="num">{r.qty}</td><td className="num">{formatMoney(r.total)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ), () => downloadCsv('purchase-register.csv', ['Section', 'Name', 'Count / Qty', 'Total'], [
+        ...(((data.byVendor as Array<{ name: string; count: number; total: number }>) || []).map((r) => ['Vendor', r.name, r.count, r.total])),
+        ...(((data.byProduct as Array<{ name: string; qty: number; total: number }>) || []).map((r) => ['Product', r.name, r.qty, r.total])),
+      ]))}
+
+      {tab === 'oi' && data && shell('Outstanding Customer Invoices', (
+        <table className="report-table">
+          <thead><tr><th>Invoice</th><th>Customer</th><th className="num">Total</th><th className="num">Paid</th><th className="num">Balance</th></tr></thead>
+          <tbody>
+            {((data.rows as Array<{ id: string; number: string; customer: string; total: number; paid: number; balance: number }>) || []).map((r) => (
+              <tr key={r.id}><td>{r.number}</td><td>{r.customer}</td><td className="num">{formatMoney(r.total)}</td><td className="num">{formatMoney(r.paid)}</td><td className="num">{formatMoney(r.balance)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+
+      {tab === 'ob' && data && shell('Outstanding Vendor Bills', (
+        <table className="report-table">
+          <thead><tr><th>Bill</th><th>Vendor</th><th className="num">Total</th><th className="num">Outstanding</th></tr></thead>
+          <tbody>
+            {((data.rows as Array<{ id: string; number: string; vendor: string; total: number; outstanding: number }>) || []).map((r) => (
+              <tr key={r.id}><td>{r.number}</td><td>{r.vendor}</td><td className="num">{formatMoney(r.total)}</td><td className="num">{formatMoney(r.outstanding)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+
+      {tab === 'ivgl' && data && shell('Inventory vs GL', (
+        <div className="report-summary">
+          <div><span>Stock valuation</span><strong>{formatMoney(Number(data.stockValue || 0))}</strong></div>
+          <div><span>Inventory GL</span><strong>{formatMoney(Number(data.inventoryGl || 0))}</strong></div>
+          <div><span>Difference</span><strong>{formatMoney(Number(data.difference || 0))}</strong></div>
+          <div><span>Reconciled</span><strong>{data.reconciled ? 'Yes' : 'No'}</strong></div>
+        </div>
+      ))}
+
+      {tab === 'ctrl' && data && shell('Control Status', (
+        <div className="report-summary">
+          <div><span>Draft invoices</span><strong>{String((data.drafts as { invoices?: number })?.invoices || 0)}</strong></div>
+          <div><span>Draft bills</span><strong>{String((data.drafts as { bills?: number })?.bills || 0)}</strong></div>
+          <div><span>Draft journals</span><strong>{String((data.drafts as { journals?: number })?.journals || 0)}</strong></div>
+          <div><span>Reversals</span><strong>{String(data.reversals || 0)}</strong></div>
+        </div>
+      ))}
     </div>
   );
 }

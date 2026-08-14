@@ -1,10 +1,19 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 import { calcLineTotals } from '../services/totals.js';
 import { postInvoice } from '../services/accounting.js';
 import { generateInvoicePdf } from '../services/invoicePdf.js';
+import {
+  calculateDueDate,
+  parseDateOnly,
+  resolvePaymentTermCode,
+  toDateInputValue,
+} from '../services/paymentTerms.js';
+import { requirePartner, requireProduct } from '../services/tenant.js';
+import { nextDocumentNumber } from '../services/documentNumbers.js';
+import { reverseInvoice } from '../services/reversal.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -35,18 +44,23 @@ router.get('/:id', async (req, res) => {
   res.json(invoice);
 });
 
-router.post('/', async (req, res) => {
+router.post('/', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
+  try {
   const body = z.object({
     partnerId: z.string(),
     invoiceDate: z.string(),
     dueDate: z.string().optional(),
     notes: z.string().optional(),
     terms: z.string().optional(),
+    paymentTerm: z.string().optional(), // DUE_ON_RECEIPT | NET_7 | ... | CUSTOM
     lines: z.array(lineSchema).min(1),
   }).parse(req.body);
 
   const company = await prisma.company.findUniqueOrThrow({ where: { id: req.user!.companyId } });
-  const number = `${company.invoicePrefix}${String(company.nextInvoiceNumber).padStart(5, '0')}`;
+  await requirePartner(company.id, body.partnerId);
+  for (const line of body.lines) {
+    if (line.productId) await requireProduct(company.id, line.productId);
+  }
 
   let subtotal = 0;
   let taxAmount = 0;
@@ -60,23 +74,25 @@ router.post('/', async (req, res) => {
   taxAmount = Math.round(taxAmount * 100) / 100;
   const total = Math.round((subtotal + taxAmount) * 100) / 100;
 
+  const termSource = body.paymentTerm || body.terms || company.paymentTerms || 'NET_30';
+  const { dueDate, termLabel } = calculateDueDate(body.invoiceDate, termSource, body.dueDate);
+  const invoiceDate = parseDateOnly(body.invoiceDate);
+
   const invoice = await prisma.$transaction(async (tx) => {
-    await tx.company.update({
-      where: { id: company.id },
-      data: { nextInvoiceNumber: company.nextInvoiceNumber + 1 },
-    });
+    const number = await nextDocumentNumber(tx, company.id, 'invoice');
     return tx.invoice.create({
       data: {
         companyId: company.id,
         partnerId: body.partnerId,
         number,
-        invoiceDate: new Date(body.invoiceDate),
-        dueDate: body.dueDate ? new Date(body.dueDate) : null,
+        invoiceDate,
+        dueDate,
         notes: body.notes,
-        terms: body.terms,
+        terms: termLabel,
         subtotal,
         taxAmount,
         total,
+        createdBy: req.user!.userId,
         lines: { create: lineData },
       },
       include: { partner: true, lines: { include: { product: true } }, company: true },
@@ -84,11 +100,49 @@ router.post('/', async (req, res) => {
   });
 
   res.status(201).json(invoice);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed' });
+  }
 });
 
-router.post('/:id/post', async (req, res) => {
+/** Recalculate due dates from payment terms for draft (or all) invoices — keeps AR aging accurate. */
+router.post('/repair-due-dates', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
+  const onlyDraft = req.body?.onlyDraft !== false;
+  const invoices = await prisma.invoice.findMany({
+    where: {
+      companyId: req.user!.companyId,
+      ...(onlyDraft ? { status: 'DRAFT' } : {}),
+    },
+  });
+
+  let updated = 0;
+  for (const inv of invoices) {
+    const term = resolvePaymentTermCode(inv.terms);
+    // Free-form custom with no day count: keep stored due date
+    if (term.code === 'CUSTOM' && term.days == null) continue;
+    const { dueDate, termLabel } = calculateDueDate(
+      inv.invoiceDate,
+      inv.terms || 'NET_30',
+      null,
+    );
+    const sameDay =
+      inv.dueDate &&
+      toDateInputValue(parseDateOnly(inv.dueDate)) === toDateInputValue(dueDate);
+    const sameTerms = inv.terms === termLabel;
+    if (sameDay && sameTerms) continue;
+    await prisma.invoice.update({
+      where: { id: inv.id },
+      data: { dueDate, terms: termLabel },
+    });
+    updated += 1;
+  }
+
+  res.json({ scanned: invoices.length, updated });
+});
+
+router.post('/:id/post', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
   try {
-    await postInvoice(req.params.id, req.user!.companyId);
+    await postInvoice(req.params.id, req.user!.companyId, req.user!.userId);
     const invoice = await prisma.invoice.findUnique({
       where: { id: req.params.id },
       include: { partner: true, lines: true },
@@ -96,6 +150,20 @@ router.post('/:id/post', async (req, res) => {
     res.json(invoice);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Post failed' });
+  }
+});
+
+router.post('/:id/reverse', requireRole('ADMIN', 'ACCOUNTANT'), async (req, res) => {
+  try {
+    const body = z.object({ reason: z.string().min(1), date: z.string().optional() }).parse(req.body);
+    await reverseInvoice(String(req.params.id), req.user!.companyId, req.user!.userId, body.reason, body.date);
+    const invoice = await prisma.invoice.findFirst({
+      where: { id: String(req.params.id), companyId: req.user!.companyId },
+      include: { partner: true, lines: true },
+    });
+    res.json(invoice);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Reverse failed' });
   }
 });
 
